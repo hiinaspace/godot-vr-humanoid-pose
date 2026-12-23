@@ -213,3 +213,16 @@ def test_recalibrating_between_ticks_does_not_crash(stream_rt):
     rt.step(0.0, x[0], L)
     rt.set_calibration((1.8, 0.6, 0.36))
     assert rt.step(0.002, x[1], L * 1.05).timing["ticks"] == 0
+
+
+def test_false_swings_forgive_a_late_step_but_not_an_invented_one():
+    from validation.sprint import feet_eval as E
+
+    still = np.zeros((240, 2, 3))
+    moved = still.copy()
+    moved[100:, 0, 0] = 0.3
+    assert E.false_swings(still, still).sum() == 0
+    assert E.false_swings(moved, still).sum() == 1  # the real foot never moved
+    late = still.copy()
+    late[115:, 0, 0] = 0.3
+    assert E.false_swings(late, moved).sum() == 0  # same step, 0.25 s late

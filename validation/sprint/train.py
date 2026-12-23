@@ -123,10 +123,15 @@ def euler_mats(ang: torch.Tensor) -> torch.Tensor:
 
 
 def _prep_clip(job):
+    """One clip id (or an already loaded clip) -> arrays."""
+    cid, mirror, max_frames = job
+    clip = cid if isinstance(cid, C.ClipData) else C.load_clip(S.clip_path(cid))
+    return prep_clip(clip, mirror, max_frames)
+
+
+def prep_clip(clip: C.ClipData, mirror: bool = False, max_frames: int | None = None) -> dict:
     """One clip -> compact float32 arrays (clean inputs-v1 stream, canonical targets)."""
     torch.set_num_threads(1)
-    cid, mirror, max_frames = job
-    clip = C.load_clip(S.clip_path(cid))
     if mirror:
         clip = R.mirror_clip(clip)
     if max_frames:
@@ -182,27 +187,47 @@ def build_data(args) -> None:
     build_set("val", [(c, False, None) for c in val])
 
 
-def contact_labels(pos: np.ndarray, start, length) -> np.ndarray:
+CONTACT_H_KNEEL = 0.20  # robo clips: a still foot on tucked toes has its ankle this high at most
+
+
+def contact_labels(pos: np.ndarray, start, length, height=None) -> np.ndarray:
     """[N,2] float32 foot-contact labels from GT, per clip, with the oracle's rule: foot height <
     floor + 5 cm and horizontal speed (central difference) < 10 cm/s; floor = 2nd percentile of the
-    lowest GT foot-joint height in the clip (perceptual memo 3a, oracle_v2.contact_metrics)."""
+    lowest GT foot-joint height in the clip (perceptual memo 3a, oracle_v2.contact_metrics).
+    ``height``: another limit than 5 cm, one per clip."""
     out = np.zeros((len(pos), 2), np.float32)
-    for s0, n in zip(start, length, strict=True):
+    height = np.full(len(start), CONTACT_H) if height is None else height
+    for s0, n, h in zip(start, length, height, strict=True):
         f = pos[s0 : s0 + n][:, FEET].astype(np.float64)
         floor = np.percentile(f[..., 1].min(1), 2)
         v = np.zeros((n, 2))
         if n > 2:
             v[1:-1] = np.linalg.norm((f[2:] - f[:-2])[..., [0, 2]], axis=-1) * (C.FPS / 2.0)
             v[0], v[-1] = v[1], v[-2]
-        out[s0 : s0 + n] = (f[..., 1] < floor + CONTACT_H) & (v < CONTACT_V)
+        out[s0 : s0 + n] = (f[..., 1] < floor + h) & (v < CONTACT_V)
     return out
 
 
-class Store:
-    """A preprocessed set resident on the GPU, plus window sampling."""
+SOURCES = ("cmu", "xsens", "robo")  # training sources; robo clips carry the xsens skeleton id
 
-    def __init__(self, name: str, dev: str, data: Path = DATA):
-        t = np.load(data / f"{name}_table.npz")
+
+def load_tables(names, data: Path) -> dict:
+    """Concatenate the clip tables of several sets; clips of one source must stay contiguous."""
+    ts = [dict(np.load(data / f"{n}_table.npz")) for n in names]
+    base = np.cumsum([0] + [int(t["length"].sum()) for t in ts])
+    for n, t, b in zip(names, ts, base, strict=False):
+        t["start"] = t["start"] + b
+        t["src"] = np.full(len(t["ds"]), 2) if n.startswith("robo") else t["ds"]
+    return {k: np.concatenate([t[k] for t in ts]) for k in ts[0]}
+
+
+class Store:
+    """Preprocessed set(s) resident on the GPU, plus window sampling."""
+
+    def __init__(self, name: str | tuple[str, ...], dev: str, data: Path = DATA):
+        names = (name,) if isinstance(name, str) else name
+        t = load_tables(names, data)
+        self.src = torch.tensor(t["src"])
         self.dev, n = dev, int(t["length"].sum())
         self.ds, self.calib = torch.tensor(t["ds"]), torch.tensor(t["calib"])
         self.lengths = torch.tensor(t["lengths"]).to(dev)
@@ -213,13 +238,13 @@ class Store:
         self.cstart = torch.from_numpy(start[cidx]).to(dev)
         self.start, self.length = start, length
         self.inp, self.rot6, self.pos = (
-            torch.from_numpy(np.load(data / f"{name}_{k}.npy")).to(dev)
+            torch.cat([torch.from_numpy(np.load(data / f"{s}_{k}.npy")).to(dev) for s in names])
             for k in ("inp", "rot6", "pos")
         )
         self.ds_dev, self.calib_dev = self.ds.to(dev), self.calib.to(dev)
         self.range = {}
-        for d in (0, 1):
-            m = np.where(t["ds"] == d)[0]
+        for d in range(len(SOURCES)):
+            m = np.where(t["src"] == d)[0]
             if len(m):
                 self.range[d] = (int(start[m[0]]), int(start[m[-1]] + length[m[-1]]))
         assert self.inp.shape[0] == n
@@ -237,9 +262,15 @@ class Store:
         )  # oracle-v3 GT-validity (loss / selection mask)
         self.start_dev = torch.from_numpy(start.astype(np.int64)).to(dev)
         self.length_dev = torch.from_numpy(length.astype(np.int64)).to(dev)
-        self.contact = torch.from_numpy(contact_labels(self.pos.cpu().numpy(), start, length)).to(
-            dev
-        )
+        high = np.where(t["src"] == 2, CONTACT_H_KNEEL, CONTACT_H)
+        self.contact = torch.from_numpy(
+            contact_labels(self.pos.cpu().numpy(), start, length, high)
+        ).to(dev)
+
+    def sample_source(self, bs: int, src: int, gen: torch.Generator) -> torch.Tensor:
+        """Uniform frames of one source."""
+        lo, hi = self.range[src]
+        return torch.randint(lo, hi, (bs,), device=self.dev, generator=gen)
 
     def sample(self, bs: int, xs_frac: float, gen: torch.Generator) -> torch.Tensor:
         """Uniform end frames; ``xs_frac`` of them from Xsens, the rest from CMU."""
@@ -359,14 +390,30 @@ class StreamSampler:
     (50 % of new clips) and with probability ``reset_p`` per chunk (state-reset augmentation).
 
     ``xs_frac`` is a share of clip *starts*. Xsens clips are much longer, so 0.5 gives about 91 % Xsens
-    *frames*. ``fixed_slots`` ties each stream to one dataset, which makes ``xs_frac`` a share of frames."""
+    *frames*. ``fixed_slots`` ties each stream to one source, which makes ``xs_frac`` and ``robo_frac``
+    shares of frames (the rest is CMU)."""
 
     def __init__(
-        self, store: Store, nb: int, S: int, xs_frac: float, reset_p: float, gen, fixed_slots=False
+        self,
+        store: Store,
+        nb: int,
+        S: int,
+        xs_frac: float,
+        reset_p: float,
+        gen,
+        fixed_slots=False,
+        robo_frac: float = 0.0,
     ):
-        self.slot_xs = (
-            torch.arange(nb, device=store.dev) < round(nb * xs_frac) if fixed_slots else None
-        )
+        if robo_frac and not fixed_slots:
+            raise ValueError("robo_frac needs fixed_slots")
+        self.slots = None
+        if fixed_slots:
+            n = [0, round(nb * xs_frac), round(nb * robo_frac)]
+            n[0] = nb - n[1] - n[2]
+            if min(n) < 0:
+                raise ValueError("xs_frac + robo_frac exceeds 1")
+            src = [d for d, k in enumerate(n) for _ in range(k)]
+            self.slots = torch.tensor(src, device=store.dev)
         self.st, self.nb, self.S, self.xs, self.rp, self.gen = store, nb, S, xs_frac, reset_p, gen
         dev = store.dev
         self.cl = torch.zeros(nb, dtype=torch.long, device=dev)
@@ -378,12 +425,9 @@ class StreamSampler:
         need = self.pos >= st.length_dev[self.cl]
         if need.any():
             g = st.sample(self.nb, self.xs, self.gen)
-            if self.slot_xs is not None:
-                g = torch.where(
-                    self.slot_xs,
-                    st.sample(self.nb, 1.0, self.gen),
-                    st.sample(self.nb, 0.0, self.gen),
-                )
+            if self.slots is not None:
+                for d in self.slots.unique().tolist():
+                    g = torch.where(self.slots == d, st.sample_source(self.nb, d, self.gen), g)
             c = st.cidx[g]
             off = g - st.cstart[g]
             rnd = torch.rand(self.nb, device=dev, generator=self.gen) < 0.5
@@ -446,17 +490,21 @@ def quick_val_stream(
     model.eval()
     res = {}
     dev = store.dev
-    for d, name in ((0, "cmu"), (1, "xsens")):
-        cl_ids = [c for c in range(len(store.start)) if int(store.ds[c]) == d][::clip_stride]
+    for d, name in enumerate(SOURCES):
+        cl_ids = [c for c in range(len(store.start)) if int(store.src[c]) == d]
+        cl_ids = cl_ids[:: max(1, clip_stride // 6) if name == "robo" else clip_stride]
+        limit = 3 * max_frames if name == "robo" else max_frames  # few, long takes
         if not cl_ids:
             continue
         acc = dict(full=0.0, upper=0.0, lower=0.0, loss=0.0, n=0.0)
         for c in cl_ids:
-            n = min(int(store.length[c]), max_frames)
+            n = min(int(store.length[c]), limit)
             base = int(store.start[c])
             state = None
             for a in range(0, n, chunk):
                 b = min(n, a + chunk)
+                if b - a < 6:  # the motion terms look 5 frames back; drop such a tail
+                    break
                 idx = (base + torch.arange(a - 1, b, device=dev).clamp(min=0))[None]
                 cl = torch.tensor([c], device=dev)
                 feats, st, Q, origin, head_pc = stream_batch(
@@ -1068,9 +1116,13 @@ def train(args) -> int:
     set_window(args.window)
     W["contact"] = args.contact_w
     torch.manual_seed(args.seed)
-    tr, va = Store("train", dev), Store("val", dev)
+    robo = bool(args.robo_frac)
+    tr = Store(("train", "robo_train") if robo else "train", dev)
+    va = Store(("val", "robo_val") if robo else "val", dev)
     cfg = dict(vars(args), skel=not args.no_skel)
     model = build_model(cfg).to(dev)
+    if args.init:
+        model.load_state_dict(torch.load(args.init, map_location=dev, weights_only=False)["model"])
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.01)
     step, best, hist = 0, (1e9, -1), []
     if (run / "last.pt").exists():
@@ -1116,8 +1168,20 @@ def train(args) -> int:
     stream = sstate = None
     if args.streaming:
         stream = StreamSampler(
-            tr, args.stream_bs, args.stream_len, args.xs_frac, args.reset_p, gen, args.fixed_slots
+            tr,
+            args.stream_bs,
+            args.stream_len,
+            args.xs_frac,
+            args.reset_p,
+            gen,
+            args.fixed_slots,
+            args.robo_frac,
         )
+        if args.init and step == 0:  # score the starting point, so "best" can stay the old model
+            v = quick_val_stream(model, va, cfg["skel"], mode=args.inputs, mask=args.gt_mask)
+            best = (float(np.mean([v[d]["full"] for d in v])), 0)
+            save("best.pt")
+            print(f"VAL step 0 sel {best[0]:.2f} cm | {v}", flush=True)
     while step < args.steps:
         for gparam in opt.param_groups:
             gparam["lr"] = args.lr * sched(step)
@@ -1334,6 +1398,8 @@ def main(argv=None) -> int:
     t.add_argument("--lr", type=float, default=3e-4)
     t.add_argument("--xs-frac", type=float, default=0.5)
     t.add_argument("--fixed-slots", action="store_true", help="xs-frac counts frames, not clips")
+    t.add_argument("--robo-frac", type=float, default=0.0, help="RoboMoCap share of frames")
+    t.add_argument("--init", default=None, help="start from this checkpoint's weights")
     t.add_argument("--val-every", type=int, default=2000)
     t.add_argument("--time-min", type=float, default=110.0)
     t.add_argument("--seed", type=int, default=0)

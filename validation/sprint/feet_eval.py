@@ -11,6 +11,8 @@ Columns (GT gets its own row; "good" is close to GT, not zero):
   hover95   cm above the floor during GT stance.
   foot/lower  cm mean error of feet / of hips, knees, feet.
   knee      knee pops per minute (> 20 deg in a frame where GT moves < 5 deg).
+  swing     false swings per minute: a shown foot ends up > 20 cm away within 0.5 s although the
+            real foot stays within 10 cm for 1.5 s around it. Unlike slide it forgives a late step.
 Slices come from the tracked head: walk, crouchwalk, still, low, rise.
 """
 
@@ -71,6 +73,22 @@ def steps(p):
     return out
 
 
+def false_swings(pf, gf):
+    """[T] number of feet that start a swing the real foot does not make (within +-0.5 s)."""
+    n, w, out = len(pf), int(FPS / 2), np.zeros(len(pf))
+    for k in (0, 1):
+        p, g = pf[:, k][:, [0, 2]], gf[:, k][:, [0, 2]]
+        t = 0
+        while t < n - w:
+            if np.linalg.norm(p[t + w] - p[t]) > 0.20:
+                q = g[max(0, t - w) : t + 2 * w]
+                if np.ptp(q, axis=0).max() < 0.10:
+                    out[t] += 1
+                    t += w
+            t += 1
+    return out
+
+
 def slices(gt, floor, stand, ok):
     h = (gt[:, C.J["head"], 1] - floor) / stand
     k = int(FPS)
@@ -108,6 +126,7 @@ def measure(pos, gt, floor, stand):
         & (C.qgeodesic_deg(lg[1:], lg[:-1]) < O2.POP_GT_DEG)
     ).any(1)
     ps, gs = steps(pf), steps(gf)
+    fs = false_swings(pf, gf)
     out = {}
     for name, sel in slices(gt, floor, stand, ok).items():
         if not sel.any():
@@ -116,6 +135,7 @@ def measure(pos, gt, floor, stand):
             "n": int(sel.sum()),
             "glide": float(glide[sel].sum()),
             "pop": float(pop[sel].sum()),
+            "swing": float(fs[sel].sum()),
         }
         m["foot"], m["lower"] = (
             float(err[sel][:, FEET].mean(1).sum()),
@@ -218,6 +238,7 @@ def evaluate(raw: Path, sets, methods, workers=8, every=1, only=None):
                 "lower": t("lower") / n,
                 "full": t("full") / n,
                 "knee": t("pop") / (n / FPS / 60),
+                "swing": t("swing") / (n / FPS / 60),
             }
     return out
 

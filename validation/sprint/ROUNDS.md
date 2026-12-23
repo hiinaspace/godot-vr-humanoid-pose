@@ -257,12 +257,56 @@ model that commits to a phase. The controller stays behind a flag until S judges
   getting up, and saw no difference standing. It passed neither against the mirror property: the body does not look like it carries its weight.
 * Tried on val and dropped: shrinking the step triggers in a crouch (13-18 % more steps, no better timing).
 
-### Next training run (written before it starts)
+### S's verdict (2026-12-23), and what replaces the 1 cm limit
 
-**Finding:** `r3_stream_full` was set to half Xsens but trained on 91 % Xsens frames (real sampler, 3 seeds: 0.910-0.912), because
-`xs_frac` picks clips and Xsens clips are far longer. `--fixed-slots` makes it a share of frames.
+S picked "depends on the clip". He prefers the controller for walking and crouch-walking (planted feet over sliding) and finds its
+standing leg pose "a little more natural too". Getting up has "a few awkward large swings". He named the methods, so count it as **not fully blind**.
 
-**Hypothesis:** with balanced frames, streaming recovers most of the ~1 cm it lost to the windowed model on CMU.
-**Run:** the `r3_stream_full` settings plus `--fixed-slots`, seed 0, nothing else changed.
-**Pass, on val only:** cmu_val upper-body error at least 0.5 cm better, and xsens_val at most 0.3 cm worse. Otherwise keep `r3_stream_full`.
-**Stop:** 75 minutes of training, or as soon as S starts VR. It runs only at night, after S is done with VR. One run, no sweep.
+**S's eye overrides the pre-written criterion.** Lower-body error rose past the limit and he still prefers the look, so that limit
+measured the wrong thing. Position error punishes a clean step at the wrong moment as much as a slide. From here on:
+
+* A foot change is judged on glide, **false swings** (new column `swing` in `feet_eval.py`), knee pops and step count, each against the old lock.
+  Position error is reported, not gated. This rests on one answer about four clip sets; recheck it against his next one.
+* False swing: a shown foot ends up > 20 cm away within 0.5 s although the real foot stays within 10 cm for 1.5 s around it.
+
+Why he saw what he saw, measured in the same clips:
+
+* Getting up: **both** versions swing. In `75_19` the real feet travel 0.17 m, the old lock's 1.2-1.3 m, the controller's 1.3 m, and the raw model's
+  1.6 m. The swings come from the body model.
+* Standing: the controller's feet do not move at all, while the lock's twitch at up to 122 cm/s in two of the three clips. The knees are bent more than the real
+  ones in both (real 11 degrees, lock 14-20, controller 22). That the stillness is what he liked is my reading, not something he said.
+
+### RoboMoCap baseline: the current model fails on the floor
+
+`robomocap.py` converts 41 takes (1.1 h, 13 people, CC BY 4.0, revision 9f8bd3f): standing still, kneeling, sitting on the floor, lying on
+back and front, and rising from each. `r3_stream_full` with the controller, all people:
+
+| false swings per minute (real people: 0) | rising | head low | whole take |
+|---|---|---|---|
+| standing still (D01) | - | - | 0.3 |
+| kneeling (D08) | 47 | 5 | 14 |
+| sitting on the floor (D09) | 50 | 20 | 20 |
+| lying down (D10, D11) | 37 | 37 | 32 |
+| old validation sets, for scale | 4.4 | 3.4 | 2.7 |
+
+The raw model alone makes 36-56 per minute while rising, so the controller is not the source. Tuning the controller on p03 and p05 (dead-band, follow speed, when "low" starts) got rising from 58
+to 36 at best, so nothing was changed. Hips sit lower in this skeleton than in Xsens, which adds a constant part to the lower-body error (10 cm
+while standing still).
+
+### Next training run (written before it starts; replaces the balance-only run)
+
+**Changed because** the scores above show missing data, not only a skewed mix. The balance-only run could not fix what S complained about.
+
+**Hypothesis:** the model swings its legs on the floor because it has hardly seen floor motion. A finetune with 30 % RoboMoCap frames at least halves the
+false swings while rising, on people it has not seen, without getting worse at walking.
+**Run:** `r5_robo`: start from `r3_stream_full/best.pt`, lr 1e-4, 10,000 steps, frames 35 % Xsens / 35 % CMU / 30 % RoboMoCap (`--fixed-slots
+--robo-frac 0.3`), otherwise the old settings, seed 0. It changes the mix and the data together, so it cannot say which one helped.
+**People:** train on nine, validate on p03 and p05, test on p01 and p08 (one look, only if it passes). The dataset marks p03's floor takes "excluded" without
+saying why; the skeleton is 99.96 % valid, so they are used for validation, never for training.
+**Pass, on validation only, all three:**
+1. p03 and p05, D08-D11, with the controller: false swings while rising at most 29 per minute (now 57.9).
+2. The same takes: lower-body error at most 18.6 cm (now 23.2, so 20 % better).
+3. cmu_val and xsens_val, each: upper body at most 0.3 cm worse, lower body at most 0.5 cm worse, false swings in walks at most 0.5 per minute higher.
+
+Otherwise keep `r3_stream_full`.
+**Stop:** 75 minutes, or as soon as S starts VR. Only at night, after S is done with VR. One run, no sweep.
