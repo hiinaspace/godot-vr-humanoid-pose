@@ -222,3 +222,47 @@ that row is the headline but it is a second look, labelled in the tables.
 
 ### Pickup
 Host sayu, `/mnt/s/code/godot-vr-humanoid-pose`, branch `sprint/2026-10-ml-direction`, tag `r3-final`; checkpoints `.cache/sprint/runs/r3_*/best.pt`, eval reports `.cache/sprint/r3/eval/` (52 JSON; also summarized in ablations.md), queue `python3 validation/sprint/r3_queue.py` (jobs in `.cache/sprint/r3/jobs.json`). Human review gate: `ready to review`: final = `r3_stream_full/best.pt` (step 10500) with `--footlock --contact-thr 0.35 --postfix --lock-drift 0.20`.
+
+## Round 5 (2026-12-23): foot controller without retraining, streaming runtime
+
+Question: does replacing the foot lock with a planted/swing/free controller stop the feet dragging?
+Written before building: "if lower error rises > 1 cm or knee pops double, the planner needs the model's phase and a retrain".
+
+| test sets (cmu_test + xsens_eval) | real | lock + clamp | controller |
+|---|---|---|---|
+| walk: glide of low feet, m/min | 3.3 | 18.1 | 0.3 |
+| walk: median slide per stance, cm | 1.1 | 8.1 | 1.4 |
+| walk: 95th percentile slide per stance, cm | 2.6 | 45.7 | 66.6 |
+| walk: steps relative to real | 1.00 | 0.93 | 1.16 |
+| walk: step timing F1 | 1.00 | 0.62 | 0.54 |
+| walk: lower-body error, cm | 0 | 13.0 | 17.1 |
+| crouch-walk: glide, m/min | 3.4 | 40.3 | 6.2 |
+| getting up: glide, m/min | 1.9 | 29.9 | 15.0 |
+| getting up: knee pops per min | 0 | 24.7 | 28.7 |
+| all: lower-body error, cm | 0 | 13.6 | 15.5 |
+
+Verdict: the drag is gone, and **the pre-written criterion fails** (+1.9 cm lower body, +4.1 cm in walks): the
+feet step cleanly but at the wrong moment. The step phase is not in the output of a regression model, so the next gain needs a
+model that commits to a phase. The controller stays behind a flag until S judges it.
+
+* Test discipline: test was scored **three times**. After the first look I added `heel_rise` and a longer reach, tuned on val
+  (step count 1.34 -> 1.01 in val walks). After the second I fixed four bugs that an outside review (Codex astra) found: limb state
+  advanced per drawn frame instead of per tick, a crash when recalibrating between ticks, and jumps in `clear_hip` and `heel_rise`.
+  The table is the third score; the second differed by at most 2 knee pops per minute. The first had lower-body error 14.6 all / 15.0 walk.
+* The slide metrics compare the shown foot with the real contact, so a clean step at the wrong time counts as a long slide (95th percentile).
+* Known faults: planted foot stays far behind in deep crouches (shin on the floor); no pelvis correction; no foot yaw or roll;
+  floor sitting is barely measured (the "low" val clips are mostly swimming and gymnastics).
+* Model judges: none beat "always pick learned" (0.76) on S's 29 decisive pairs: Opus 0.78, Gemini 0.74, astra 0.71. None is used as a gate.
+* Outside check on seeded random clips, blind: astra preferred the controller for walking, the lock slightly for deep crouches and
+  getting up, and saw no difference standing. It passed neither against the mirror property: the body does not look like it carries its weight.
+* Tried on val and dropped: shrinking the step triggers in a crouch (13-18 % more steps, no better timing).
+
+### Next training run (written before it starts)
+
+**Finding:** `r3_stream_full` was set to half Xsens but trained on 91 % Xsens frames (real sampler, 3 seeds: 0.910-0.912), because
+`xs_frac` picks clips and Xsens clips are far longer. `--fixed-slots` makes it a share of frames.
+
+**Hypothesis:** with balanced frames, streaming recovers most of the ~1 cm it lost to the windowed model on CMU.
+**Run:** the `r3_stream_full` settings plus `--fixed-slots`, seed 0, nothing else changed.
+**Pass, on val only:** cmu_val upper-body error at least 0.5 cm better, and xsens_val at most 0.3 cm worse. Otherwise keep `r3_stream_full`.
+**Stop:** 75 minutes of training, or as soon as S starts VR. It runs only at night, after S is done with VR. One run, no sweep.

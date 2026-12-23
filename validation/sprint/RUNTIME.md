@@ -1,5 +1,33 @@
 # Runtime path (Round 4a): trained checkpoint -> ONNX -> Godot live capture
 
+## 0. Update 2026-12-23: streaming model and foot controller (read first)
+
+Sections 1-4 and 6-8 below describe the *window* export of October. The checkpoint that won the blind
+A/B (`r3_stream_full`) is a streaming model, and the runtime now runs that one.
+
+* `export_onnx.py` detects a streaming checkpoint and writes a one-tick graph with explicit LSTM state
+  (meta `streaming`, `state_shape`). `runtime.LearnedRuntime` steps it on a 60 Hz clock whatever the
+  headset rate is, interpolates between ticks, and moves the body by the head motion since the tick.
+* `--learned-post` (or `VRHP_LEARNED_POST=1`) turns on the hand correction and the foot controller
+  `feet.py`. It is **off by default**: S has not judged it yet. The October foot lock + clamp is
+  offline only; it was never ported.
+* Foot controller: each foot is planted (does not move), swinging (one arc to a landing point) or free
+  (sitting, lying, jumping). A step starts when the model's foot is far enough from the plant.
+* Measured on sayu, load average about 19, one ORT thread, `--post`: 90 of 90 Hz, no skipped ticks, round
+  trip p50 1.8 / p99 2.6 ms (4.6 / 7.5 at load 25), pose age at render 11 ms. An earlier run at load 48 had p99 30.07 ms and
+  achieved 78 Hz, so a heavily loaded machine still fails.
+* ONNX + controller vs torch + controller: 4.7e-6 m worst (gate 1e-4).
+
+```sh
+uv run python -m validation.sprint.export_onnx --ckpt $CK --out .cache/feet/stream.onnx
+uv run python -m validation.sprint.parity gate --ckpt $CK --onnx .cache/feet/stream.onnx --post
+uv run python -m validation.sprint.run_model_parity --ckpt $CK --onnx .cache/feet/stream.onnx --threads 1 --post
+uv run python -m validation.sprint.cache_raw --help   # then: python -m validation.sprint.feet_eval --raw .cache/feet/raw
+```
+
+Still open before a headset session: Godot always sends height 1.7 m; the floor is assumed at 0; the
+hand-frame mapping has never been checked on a headset.
+
 Property this round delivers: **the trained model runs causally frame by frame from Godot's live-capture
 path.** Evidence: ONNX equals the torch full-sequence prediction to 1.7e-6 m (gate 1e-4) on 5 val clips;
 a headless Godot test replays a tracker stream through the running sidecar and gets the torch outputs

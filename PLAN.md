@@ -104,6 +104,13 @@ Benchmark results worth remembering:
   distribution-shift evidence, not a model-quality conclusion. This motivates
   the data strategy below.
 
+### Update 2026-12-23
+
+- Keep the learned streaming model for the body. It runs in the Godot sidecar at 90 Hz (`validation/sprint/RUNTIME.md` section 0).
+- Feet: `validation/sprint/feet.py` replaces foot lock + floor clamp, behind `--learned-post`, pending S's blind look.
+  It removes the drag but steps at the wrong moment (`ROUNDS.md` Round 5).
+- Next learned change: a model that commits to a step phase, plus floor and standing-still data. Not a new backbone.
+
 ## Starting Assumptions
 
 - Godot target is `Skeleton3D` plus the newer humanoid skeleton/modifier

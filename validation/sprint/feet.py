@@ -235,6 +235,7 @@ class FootController:
 
 POLE_CONF_M = 0.10
 POLE_RATE = math.radians(8.0)  # per 60 Hz frame
+FOLD_RATE = 0.05  # m per 60 Hz frame
 FOLD = 0.40  # of leg length: closest the foot gets to the hip
 HEEL = 0.985  # of leg length, where the heel starts to lift
 SOFT = 0.03  # of leg length: the last bit of reach is compressed, so the knee never snaps straight
@@ -247,17 +248,22 @@ def soft_reach(dist, full):
 
 
 def clear_hip(hip, target, full, fwd):
-    """A knee folds only so far: slide a too-close foot forward (level) until it is FOLD away."""
+    """A knee folds only so far: (x, z) offset that slides a too-close foot out to FOLD away.
+
+    Outward from the hip, forward when the foot is right below it. No such map is continuous
+    everywhere, so BodyPost limits how fast the offset may change (FOLD_RATE)."""
     need = FOLD * full
     d = [target[i] - hip[i] for i in range(3)]
     gap = need * need - (d[0] ** 2 + d[1] ** 2 + d[2] ** 2)
     n = math.hypot(fwd[0], fwd[2])
     if gap <= 0.0 or n < 1e-3:
-        return target
-    f = (fwd[0] / n, fwd[2] / n)
+        return (0.0, 0.0)
+    f = (d[0] + 0.05 * fwd[0] / n, d[2] + 0.05 * fwd[2] / n)
+    n = math.hypot(*f)
+    f = (f[0] / n, f[1] / n) if n > 1e-6 else (fwd[0], fwd[2])
     b = d[0] * f[0] + d[2] * f[1]
     s = -b + math.sqrt(b * b + gap)
-    return [target[0] + s * f[0], target[1], target[2] + s * f[1]]
+    return (s * f[0], s * f[1])
 
 
 def heel_rise(hip, target, full):
@@ -265,9 +271,11 @@ def heel_rise(hip, target, full):
     lim = HEEL * full
     h2 = (target[0] - hip[0]) ** 2 + (target[2] - hip[2]) ** 2
     dy = hip[1] - target[1]
-    if h2 + dy * dy <= lim * lim or dy <= 0.0 or h2 >= (0.7 * lim) ** 2:
+    fade = 1.0 - _smooth(min(1.0, max(0.0, (math.sqrt(h2) / lim - 0.55) / 0.25)))
+    if h2 + dy * dy <= lim * lim or dy <= 0.0 or fade <= 0.0:
         return target
-    return [target[0], hip[1] - math.sqrt(lim * lim - h2), target[2]]
+    lift = hip[1] - math.sqrt(lim * lim - h2) - target[1]
+    return [target[0], target[1] + fade * lift, target[2]]
 
 
 def _perp(v, a):
@@ -277,7 +285,9 @@ def _perp(v, a):
     return ([x / n for x in q] if n > 1e-9 else [0.0, 0.0, 0.0]), n
 
 
-def solve_leg(hip, knee, target, l1, l2, prev_pole, fwd, conf=POLE_CONF_M, soft=True):
+def solve_leg(
+    hip, knee, target, l1, l2, prev_pole, fwd, conf=POLE_CONF_M, soft=True, rate=POLE_RATE
+):
     """Two-bone solve on plain lists: new knee, new foot, bend direction.
 
     The model's knee direction means nothing while its leg is almost straight, so it fades to the
@@ -303,7 +313,7 @@ def solve_leg(hip, knee, target, l1, l2, prev_pole, fwd, conf=POLE_CONF_M, soft=
             ang = math.atan2(
                 sum(cr[i] * a[i] for i in range(3)), sum(p[i] * v[i] for i in range(3))
             )
-            ang = max(-POLE_RATE, min(POLE_RATE, ang))
+            ang = max(-rate, min(rate, ang))
             q = [a[1] * p[2] - a[2] * p[1], a[2] * p[0] - a[0] * p[2], a[0] * p[1] - a[1] * p[0]]
             v = [math.cos(ang) * p[i] + math.sin(ang) * q[i] for i in range(3)]
     nk = [hip[i] + a[i] * x + v[i] * h for i in range(3)]
@@ -314,8 +324,8 @@ def solve_leg(hip, knee, target, l1, l2, prev_pole, fwd, conf=POLE_CONF_M, soft=
 class BodyPost:
     """Feet (FootController + leg solve) and hands (arms re-solved onto the trackers), one frame.
 
-    ``tick`` advances the foot state and must run once per 60 Hz model frame; ``solve`` places the
-    limbs and may run again between ticks (a 90 Hz headset frame) with a shifted body.
+    ``tick`` advances all state and must run once per 60 Hz model frame. ``solve`` only places the
+    limbs for a shifted body, so any number of headset frames may be drawn between ticks.
     """
 
     def __init__(self, lengths, stand_head, floor=0.0, cfg: FeetConfig | None = None):
@@ -329,35 +339,53 @@ class BodyPost:
         self.ctl.reset()
         self.target: list = []
         self.elbow: list = [None, None]
+        self.slide = [(0.0, 0.0), (0.0, 0.0)]
 
-    def tick(self, pos, contact):
+    def tick(self, pos, contact, fwd, hands=None, valid=(True, True)):
+        """Same arguments and result as ``solve``, plus the two contact outputs."""
         feet = [pos[J[f]] for _, f in LEGS]
         self.target = self.ctl.targets(
             feet, pos[J["hips"]], pos[J["head"]], contact, self.floor, self.stand, self.leg
         )
+        return self._place(pos, fwd, hands, valid, True)
 
     def solve(self, pos, fwd, hands=None, valid=(True, True)):
         """pos [14][3] (list of lists) world joints, fwd: pelvis forward, hands [2][3] trackers.
         Returns {joint: (new parent position, new position)} for the moved joints."""
+        return self._place(pos, fwd, hands, valid, False)
+
+    def _place(self, pos, fwd, hands, valid, commit):
+        rate = POLE_RATE if commit else 0.0
         hips, L, out = pos[J["hips"]], self.lengths, {}
         for k, (kn, fn) in enumerate(LEGS):
             ft, a, b = self.ctl.feet[k], J[kn], J[fn]
-            goal = clear_hip(hips, self.target[k], L[a] + L[b], fwd)
+            goal = self.target[k]
+            if commit:
+                s, w = self.slide[k], clear_hip(hips, goal, L[a] + L[b], fwd)
+                e = math.hypot(w[0] - s[0], w[1] - s[1])
+                q = min(1.0, FOLD_RATE / e) if e > 1e-9 else 1.0
+                self.slide[k] = (s[0] + q * (w[0] - s[0]), s[1] + q * (w[1] - s[1]))
+            goal = [goal[0] + self.slide[k][0], goal[1], goal[2] + self.slide[k][1]]
             goal = heel_rise(hips, goal, L[a] + L[b])
-            nk, nf, ft.pole = solve_leg(hips, pos[a], goal, L[a], L[b], ft.pole, fwd)
-            if ft.mode == FREE:
-                ft.p = list(nf)
+            nk, nf, pole = solve_leg(hips, pos[a], goal, L[a], L[b], ft.pole, fwd, rate=rate)
+            if commit:
+                ft.pole = pole
+                if ft.mode == FREE:
+                    ft.p = list(nf)
             out[a], out[b] = (hips, nk), (nk, nf)
         if hands is not None:
             for k, names in enumerate(ARMS):
                 s, a, b = (J[n] for n in names)
                 if not valid[k]:
-                    self.elbow[k] = None
+                    if commit:
+                        self.elbow[k] = None
                     continue
                 ref = self.elbow[k] or [pos[a][i] - pos[s][i] for i in range(3)]
-                ne, nh, self.elbow[k] = solve_leg(
-                    pos[s], pos[a], hands[k], L[a], L[b], self.elbow[k], ref, 0.04, False
+                ne, nh, pole = solve_leg(
+                    pos[s], pos[a], hands[k], L[a], L[b], self.elbow[k], ref, 0.04, False, rate
                 )
+                if commit:
+                    self.elbow[k] = pole
                 out[a], out[b] = (pos[s], ne), (ne, nh)
         return out
 
@@ -391,8 +419,8 @@ def run_clip(
     H = hands.tolist() if hands is not None else None
     par, new = {}, {}
     for t in range(len(P)):
-        bp.tick(P[t], ct[t])
-        res = bp.solve(P[t], fw[t], H[t] if H else None, valid[t] if valid is not None else (1, 1))
+        ok = valid[t] if valid is not None else (1, 1)
+        res = bp.tick(P[t], ct[t], fw[t], H[t] if H else None, ok)
         for j, (a, b) in res.items():
             par.setdefault(j, np.full((len(P), 3), np.nan))[t] = a
             new.setdefault(j, np.full((len(P), 3), np.nan))[t] = b

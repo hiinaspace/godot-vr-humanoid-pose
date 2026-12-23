@@ -356,9 +356,17 @@ def make_targets_stream(store: Store, idx: torch.Tensor, Q, origin, head_pc):
 class StreamSampler:
     """``nb`` parallel streams, each walking through a clip in chunks of ``S`` frames (truncated BPTT):
     the LSTM state is carried across chunks and reset at clip starts, at random mid-clip starts
-    (50 % of new clips) and with probability ``reset_p`` per chunk (state-reset augmentation)."""
+    (50 % of new clips) and with probability ``reset_p`` per chunk (state-reset augmentation).
 
-    def __init__(self, store: Store, nb: int, S: int, xs_frac: float, reset_p: float, gen):
+    ``xs_frac`` is a share of clip *starts*. Xsens clips are much longer, so 0.5 gives about 91 % Xsens
+    *frames*. ``fixed_slots`` ties each stream to one dataset, which makes ``xs_frac`` a share of frames."""
+
+    def __init__(
+        self, store: Store, nb: int, S: int, xs_frac: float, reset_p: float, gen, fixed_slots=False
+    ):
+        self.slot_xs = (
+            torch.arange(nb, device=store.dev) < round(nb * xs_frac) if fixed_slots else None
+        )
         self.st, self.nb, self.S, self.xs, self.rp, self.gen = store, nb, S, xs_frac, reset_p, gen
         dev = store.dev
         self.cl = torch.zeros(nb, dtype=torch.long, device=dev)
@@ -370,6 +378,12 @@ class StreamSampler:
         need = self.pos >= st.length_dev[self.cl]
         if need.any():
             g = st.sample(self.nb, self.xs, self.gen)
+            if self.slot_xs is not None:
+                g = torch.where(
+                    self.slot_xs,
+                    st.sample(self.nb, 1.0, self.gen),
+                    st.sample(self.nb, 0.0, self.gen),
+                )
             c = st.cidx[g]
             off = g - st.cstart[g]
             rnd = torch.rand(self.nb, device=dev, generator=self.gen) < 0.5
@@ -1101,7 +1115,9 @@ def train(args) -> int:
 
     stream = sstate = None
     if args.streaming:
-        stream = StreamSampler(tr, args.stream_bs, args.stream_len, args.xs_frac, args.reset_p, gen)
+        stream = StreamSampler(
+            tr, args.stream_bs, args.stream_len, args.xs_frac, args.reset_p, gen, args.fixed_slots
+        )
     while step < args.steps:
         for gparam in opt.param_groups:
             gparam["lr"] = args.lr * sched(step)
@@ -1317,6 +1333,7 @@ def main(argv=None) -> int:
     t.add_argument("--bs", type=int, default=256)
     t.add_argument("--lr", type=float, default=3e-4)
     t.add_argument("--xs-frac", type=float, default=0.5)
+    t.add_argument("--fixed-slots", action="store_true", help="xs-frac counts frames, not clips")
     t.add_argument("--val-every", type=int, default=2000)
     t.add_argument("--time-min", type=float, default=110.0)
     t.add_argument("--seed", type=int, default=0)

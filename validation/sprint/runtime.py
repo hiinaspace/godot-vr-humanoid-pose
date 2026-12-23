@@ -277,6 +277,19 @@ class LearnedRuntime:
         self._tick_raw = raw
         self._out = [x[0].astype(np.float64) for x in o[:-2]]
 
+    def _pose_tick(self, lengths) -> None:
+        self._pose = fk(self._out[0], self._out[1], lengths, self.rest_dirs, self.parents)
+        if self.post:
+            pos, g = self._pose
+            self.body.tick(pos.tolist(), self._out[2].tolist(), *self._limbs(g, self._tick_raw))
+
+    @staticmethod
+    def _limbs(g, raw):
+        from validation.sprint import feet
+
+        hands = [raw[7:10].tolist(), raw[14:17].tolist()]
+        return (g[0] @ np.array(feet.FWD)).tolist(), hands, raw[22:24] > 0.5
+
     def _step_stream(self, t: float, raw: np.ndarray, lengths: np.ndarray) -> StepResult:
         t0 = time.perf_counter()
         raw, lengths = np.asarray(raw, np.float64), np.asarray(lengths, np.float64)
@@ -286,6 +299,8 @@ class LearnedRuntime:
             from validation.sprint import feet  # numpy only
 
             self.body = feet.BodyPost(lengths, self.stand_head, self.floor)
+            if self._tick_raw is not None:  # recalibrated between ticks
+                self._pose_tick(lengths)
         if self._last is None:
             self._t0, self._k, self._last = t, 0, (t, raw)
         if t < self._last[0]:  # slightly out of order: show the current state again
@@ -303,10 +318,7 @@ class LearnedRuntime:
             self._tick(b[1] if abs(tq - b[0]) < 1e-3 / self.hz else lerp_raw(a[1], b[1], w))
             ort += time.perf_counter() - t1
             self._k += 1
-            rot, hips = self._out[0], self._out[1]
-            self._pose = fk(rot, hips, lengths, self.rest_dirs, self.parents)
-            if self.post:
-                self.body.tick(self._pose[0].tolist(), self._out[2].tolist())
+            self._pose_tick(lengths)
         self._last = b
         assert self._tick_raw is not None
         t2 = time.perf_counter()
@@ -328,10 +340,7 @@ class LearnedRuntime:
     def _apply_post(self, pos, g, rot, raw):
         from validation.sprint import feet
 
-        fwd = (g[0] @ np.array(feet.FWD)).tolist()
-        moved = self.body.solve(
-            pos.tolist(), fwd, [raw[7:10].tolist(), raw[14:17].tolist()], raw[22:24] > 0.5
-        )
+        moved = self.body.solve(pos.tolist(), *self._limbs(g, raw))
         pos, g, rot = pos.copy(), g.copy(), rot.copy()
         for j, (a, b) in moved.items():
             g[j] = feet.aim(g[j], j, a, b)

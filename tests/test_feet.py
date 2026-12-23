@@ -94,8 +94,33 @@ def test_leg_solve_keeps_bone_lengths_and_never_snaps_straight():
 
 def test_foot_is_kept_a_foldable_distance_from_the_hip():
     g = F.clear_hip([0.0, 0.2, 0.0], [0.02, 0.0, 0.0], 0.88, [0.0, 0.0, 1.0])
-    assert math.dist(g, [0.0, 0.2, 0.0]) == pytest.approx(F.FOLD * 0.88)
-    assert g[1] == 0.0 and g[2] > 0
+    assert math.dist([0.02 + g[0], 0.0, g[1]], [0.0, 0.2, 0.0]) == pytest.approx(F.FOLD * 0.88)
+
+
+def test_fold_correction_never_teleports_the_foot():
+    ln = lengths()
+    bp, last = F.BodyPost(ln, 1.7), None
+    full = ln[J["left_knee"]] + ln[J["left_foot"]]
+    for i in range(200):  # the foot travels straight under a very low hip, back to front
+        pos = [[0.0, 0.2 + 0.05 * j, 0.0] for j in range(C.NJ)]
+        bp.ctl.targets = lambda *a, z=-0.5 + i * 0.005: [[0.0, 0.0, z], [0.1, 0.0, 0.4]]  # ty:ignore[invalid-assignment]
+        foot = bp.tick(pos, (1.0, 1.0), [0.0, 0.0, 1.0])[J["left_foot"]][1]
+        if last is not None:
+            assert math.dist(foot, last) < 0.08
+        last = foot
+    assert full > 0.5
+
+
+def test_heel_rise_is_continuous():
+    ys = [
+        F.heel_rise(
+            [0.0, 0.95, 0.0],
+            [0.0, 0.0, 0.001 * i],
+            0.9,
+        )[1]
+        for i in range(900)
+    ]
+    assert max(ys) > 0.02 and np.abs(np.diff(ys)).max() < 0.004
 
 
 def test_matrix_aim_matches_quaternion_aim():
@@ -167,3 +192,24 @@ def test_stream_runtime_at_90hz_ticks_at_60(stream_rt):
     # between ticks the body follows the head
     r = rt.step(180 / 90 + 0.001, x[-1] + np.r_[0.01, np.zeros(23)], L)
     assert np.isfinite(r.positions).all() and np.isfinite(r.global_rot).all()
+
+
+def test_drawing_more_frames_does_not_change_the_state(stream_rt):
+    x, L, last = raw_stream(121, 5), lengths(), []
+    for per_tick in (1, 3):  # 60 Hz, and 180 Hz holding each sample
+        rt = RT.LearnedRuntime(stream_rt[2], post=True)
+        rt.set_calibration((1.7, 0.58, 0.35))
+        for k in range(121):
+            for j in range(per_tick):
+                r = rt.step(k / 60 + j * 1e-4, x[k], L)
+        last.append(r.positions)
+    np.testing.assert_allclose(last[0], last[1], atol=1e-6)
+
+
+def test_recalibrating_between_ticks_does_not_crash(stream_rt):
+    rt = RT.LearnedRuntime(stream_rt[2], post=True)
+    rt.set_calibration((1.7, 0.58, 0.35))
+    x, L = raw_stream(5), lengths()
+    rt.step(0.0, x[0], L)
+    rt.set_calibration((1.8, 0.6, 0.36))
+    assert rt.step(0.002, x[1], L * 1.05).timing["ticks"] == 0
