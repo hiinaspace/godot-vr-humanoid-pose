@@ -49,6 +49,7 @@ CONFIG: dict = dict(
     height_m=float(os.environ["VRHP_LEARNED_HEIGHT_M"])
     if "VRHP_LEARNED_HEIGHT_M" in os.environ
     else None,
+    post=os.environ.get("VRHP_LEARNED_POST", "0") == "1",
     stats_every=int(os.environ.get("VRHP_LEARNED_STATS_EVERY", "300")),
 )
 
@@ -88,10 +89,14 @@ class LearnedEstimator:
         frame: str | None = None,
         height_m: float | None = None,
         stats_every: int | None = None,
+        post: bool | None = None,
     ):
         cfg = {**CONFIG}
         self.rt = RT.LearnedRuntime(
-            model_path or cfg["model_path"], threads or cfg["threads"], skeleton or cfg["skeleton"]
+            model_path or cfg["model_path"],
+            threads or cfg["threads"],
+            skeleton or cfg["skeleton"],
+            post=cfg["post"] if post is None else post,
         )
         self.height_override = height_m if height_m is not None else cfg["height_m"]
         self.stats_every = cfg["stats_every"] if stats_every is None else stats_every
@@ -173,7 +178,7 @@ class LearnedEstimator:
         quats = RT.rotmat_to_quat(res.global_rot)
         joints = {
             name: JointPose(
-                Transform(tuple(map(float, res.positions[i])), tuple(map(float, quats[i]))),
+                Transform(tuple(map(float, res.positions[i])), tuple(map(float, quats[i]))),  # ty:ignore[invalid-argument-type]
                 1.0,
                 True,
             )

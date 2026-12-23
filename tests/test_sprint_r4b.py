@@ -22,7 +22,7 @@ def test_quantisation_roundtrip_mm():
 def test_best_window_and_separated_top():
     score = np.zeros(3000)
     score[1500:1980] = 5.0
-    f0, f1 = E.best_window(score, 3000, 480)
+    f0, f1 = E.best_window(score, 3000, 480)  # ty:ignore[not-iterable]
     assert f1 - f0 == 480 and 1500 <= f0 + 240 <= 1980
     assert E.best_window(score[:300], 300, 480) == (0, 300)
     inv = np.zeros(3000, bool)

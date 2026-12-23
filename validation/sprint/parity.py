@@ -47,13 +47,26 @@ def pick_clips(n_clips: int = 5, min_frames: int = 600) -> list[str]:
     return out[:n_clips]
 
 
-def torch_reference(predictor, clip_id: str, frames: int):
+def torch_reference(predictor, clip_id: str, frames: int, post: bool = False):
     """Full-sequence torch path -> (inputs, calib, lengths, local quats, world positions, global quats)."""
     clip = C.load_clip(S.clip_path(clip_id))
     clip.positions, clip.rotations = clip.positions[:frames], clip.rotations[:frames]
     calib, inputs = O.make_calib(clip), O.make_inputs(clip, "clean")
     pred = predictor.predict_clip_meta(inputs, calib, {"dataset": clip.dataset})
     lengths = R.bone_lengths(clip.positions)
+    if post:  # the offline evaluation's path: feet.run_clip on the full-sequence torch output
+        from validation.sprint import feet
+
+        pred.rotations = feet.run_clip(
+            pred.rotations,
+            pred.root_pos,
+            lengths,
+            predictor.last_contact,
+            0.0,
+            calib.height_m,
+            hands=np.stack([inputs[:, 7:10], inputs[:, 14:17]], 1),
+            valid=inputs[:, 22:24] > 0.5,
+        )
     pos = R.fk(pred.rotations, pred.root_pos, lengths)
     gq = C.global_rotations(pred.rotations)
     return clip, inputs, calib, lengths, pred, pos, gq
@@ -75,7 +88,7 @@ def run_onnx(rt: RT.LearnedRuntime, inputs, calib, lengths, dataset: str, hz: fl
             hips.append(r.hips),
         )
         times.append(r.timing)
-    rt.last_contact = np.stack(contact) if contact else None
+    rt.last_contact = np.stack(contact) if contact else None  # ty:ignore[unresolved-attribute]
     return np.stack(pos), np.stack(loc), np.stack(glob), np.stack(hips), times
 
 
@@ -83,18 +96,20 @@ def gate(args) -> int:
     from validation.sprint import train as T
 
     predictor = T.ModelPredictor.load(args.ckpt, dev="cpu")
-    rt = RT.LearnedRuntime(args.onnx, threads=args.threads)
+    rt = RT.LearnedRuntime(args.onnx, threads=args.threads, post=args.post)
     rows, worst = [], 0.0
     for cid in args.clip_ids or pick_clips(args.clips):
-        clip, inputs, calib, lengths, pred, pos_t, _ = torch_reference(predictor, cid, args.frames)
+        clip, inputs, calib, lengths, pred, pos_t, _ = torch_reference(
+            predictor, cid, args.frames, args.post
+        )
         pos_o, loc_o, _, hips_o, _ = run_onnx(rt, inputs, calib, lengths, clip.dataset)
         q_o = RT.rotmat_to_quat(loc_o)
         d_pos = np.abs(pos_o - pos_t).max()
         d_hip = np.abs(hips_o - pred.root_pos).max()
         d_deg = float(C.qgeodesic_deg(q_o, pred.rotations).max())
         d_ct = None
-        if rt.last_contact is not None and getattr(predictor, "last_contact", None) is not None:
-            d_ct = float(np.abs(rt.last_contact - predictor.last_contact).max())
+        if rt.last_contact is not None and getattr(predictor, "last_contact", None) is not None:  # ty:ignore[unresolved-attribute]
+            d_ct = float(np.abs(rt.last_contact - predictor.last_contact).max())  # ty:ignore[unresolved-attribute]
         rows.append((cid, len(inputs), d_pos, d_hip, d_deg, d_ct))
         worst = max(worst, d_pos)
         print(
@@ -136,9 +151,11 @@ def fixture(args) -> int:
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     predictor = T.ModelPredictor.load(args.ckpt, dev="cpu")
-    rt = RT.LearnedRuntime(args.onnx, threads=args.threads)
+    rt = RT.LearnedRuntime(args.onnx, threads=args.threads, post=args.post)
     cid = args.clip or pick_clips(5)[-1]
-    clip, inputs, calib, lengths, pred, pos_t, gq_t = torch_reference(predictor, cid, args.frames)
+    clip, inputs, calib, lengths, pred, pos_t, gq_t = torch_reference(
+        predictor, cid, args.frames, args.post
+    )
     n = len(inputs)
     # sanity: the runtime reproduces torch on exactly this stream before we call it a fixture
     pos_o, *_ = run_onnx(rt, inputs, calib, lengths, clip.dataset)
@@ -201,6 +218,7 @@ def main(argv=None) -> int:
         p.add_argument("--onnx", type=Path, required=True)
         p.add_argument("--frames", type=int, default=1000)
         p.add_argument("--threads", type=int, default=1)
+        p.add_argument("--post", action="store_true", help="feet + hands (feet.BodyPost)")
     g = sub.choices["gate"]
     g.add_argument("--clips", type=int, default=5)
     g.add_argument("--clip-ids", nargs="*")

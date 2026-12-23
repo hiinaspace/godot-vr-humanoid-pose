@@ -13,6 +13,13 @@ Everything the Godot sidecar needs, with only numpy + onnxruntime (no torch, no 
 * ``LearnedRuntime`` ring buffer + ORT session + FK; ``step(t, raw)`` -> positions / rotations.
 * ``static_feats_np`` / ``fk`` / ``rotmat_to_quat`` numpy twins of the torch code (tests compare them).
 
+Streaming graphs (``meta.streaming``) carry LSTM state instead of a window and must be stepped at
+exactly 60 Hz. ``step`` runs every 60 Hz tick that has passed since the last call (0, 1 or 2 per
+headset frame), on inputs interpolated between received samples, and then moves the newest tick's body
+by the head motion since that tick. With ``post=True`` the feet and hands go through
+``feet.BodyPost``, the same per-frame code the offline evaluation runs: foot state advances per tick,
+limbs are re-solved per headset frame.
+
 Left padding: before ``W`` frames have arrived the window is padded with the first received frame,
 exactly like ``ModelPredictor.predict_clip_meta`` ("causal left padding with the first frame").
 """
@@ -23,6 +30,7 @@ import json
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 
@@ -183,8 +191,29 @@ class StepResult:
     timing: dict = field(default_factory=dict)  # seconds: window, ort, fk, total
 
 
+def lerp_raw(x0: np.ndarray, x1: np.ndarray, w: float) -> np.ndarray:
+    if w <= SNAP:
+        return x0
+    if w >= 1.0 - SNAP:
+        return x1
+    out = x0 * (1.0 - w) + x1 * w
+    for _, qs in TRACKERS:
+        out[qs] = _nlerp_quat(x0[qs], x1[qs], np.asarray(w))
+    out[21:] = x0[21:]
+    return out
+
+
 class LearnedRuntime:
-    def __init__(self, onnx_path: str | Path, threads: int = 1, skel: str | None = "xsens"):
+    MAX_TICKS = 8  # per call; a longer stall restarts the tick clock but keeps the state
+
+    def __init__(
+        self,
+        onnx_path: str | Path,
+        threads: int = 1,
+        skel: str | None = "xsens",
+        post: bool = False,
+        floor: float = 0.0,
+    ):
         import onnxruntime as ort
 
         so = ort.SessionOptions()
@@ -207,15 +236,114 @@ class LearnedRuntime:
         self.win = TimedWindow(self.W, self.hz)
         self._static: np.ndarray | None = None
         self._outs = [o.name for o in self.sess.get_outputs()]
+        self.streaming = bool(m.get("streaming"))
+        self.post, self.floor = post, float(floor)
+        self.body: Any = None  # feet.BodyPost
+        if post and not (self.streaming and self.has_contact):
+            raise ValueError("post needs a streaming model with a contact head")
+        self._reset_stream()
 
     def set_calibration(self, calib) -> None:
         self._static = static_feats_np(calib, self.skel_id, self.meta["norm"])
+        self.stand_head, self.body = float(calib[0]), None
 
     def reset(self) -> None:
         self.win.reset()
+        self._reset_stream()
+
+    def _reset_stream(self) -> None:
+        self._t0, self._k = 0.0, 0
+        self._last: tuple[float, np.ndarray] | None = None
+        self._tick_raw: np.ndarray | None = None
+        self._out: list[np.ndarray] = []
+        if self.streaming:
+            z = np.zeros(self.meta["state_shape"], np.float32)
+            self._h, self._c = z, z.copy()
+        if self.body is not None:
+            self.body.reset()
+
+    def _tick(self, raw: np.ndarray) -> None:
+        prev = raw if self._tick_raw is None else self._tick_raw
+        o: Any = self.sess.run(
+            self._outs,
+            {
+                "raw": np.stack([prev, raw]).astype(np.float32)[None],
+                "static": self._static,
+                "h": self._h,
+                "c": self._c,
+            },
+        )
+        self._h, self._c = o[-2], o[-1]
+        self._tick_raw = raw
+        self._out = [x[0].astype(np.float64) for x in o[:-2]]
+
+    def _step_stream(self, t: float, raw: np.ndarray, lengths: np.ndarray) -> StepResult:
+        t0 = time.perf_counter()
+        raw, lengths = np.asarray(raw, np.float64), np.asarray(lengths, np.float64)
+        if self._last is not None and abs(t - self._last[0]) > MAX_GAP_RESET_S:
+            self._reset_stream()
+        if self.post and (self.body is None or self.body.lengths != lengths.tolist()):
+            from validation.sprint import feet  # numpy only
+
+            self.body = feet.BodyPost(lengths, self.stand_head, self.floor)
+        if self._last is None:
+            self._t0, self._k, self._last = t, 0, (t, raw)
+        if t < self._last[0]:  # slightly out of order: show the current state again
+            t, raw = self._last
+        due = int(np.floor((t - self._t0) * self.hz + 1e-3)) + 1 - self._k
+        if due > self.MAX_TICKS:
+            self._k += due - 1
+            due = 1
+        a, b = self._last, (t, raw)
+        ort = 0.0
+        for _ in range(due):
+            tq = self._t0 + self._k / self.hz
+            w = 1.0 if b[0] <= a[0] else min(max((tq - a[0]) / (b[0] - a[0]), 0.0), 1.0)
+            t1 = time.perf_counter()
+            self._tick(b[1] if abs(tq - b[0]) < 1e-3 / self.hz else lerp_raw(a[1], b[1], w))
+            ort += time.perf_counter() - t1
+            self._k += 1
+            rot, hips = self._out[0], self._out[1]
+            self._pose = fk(rot, hips, lengths, self.rest_dirs, self.parents)
+            if self.post:
+                self.body.tick(self._pose[0].tolist(), self._out[2].tolist())
+        self._last = b
+        assert self._tick_raw is not None
+        t2 = time.perf_counter()
+        rot = self._out[0]
+        shift = raw[0:3] - self._tick_raw[0:3]
+        pos, g = self._pose[0] + shift, self._pose[1]
+        if self.post:
+            pos, g, rot = self._apply_post(pos, g, rot, raw)
+        t3 = time.perf_counter()
+        return StepResult(
+            pos,
+            g,
+            rot,
+            pos[0].copy(),
+            self._out[2] if self.has_contact else None,
+            dict(window=0.0, ort=ort, fk=t3 - t2, total=t3 - t0, ticks=max(due, 0)),
+        )
+
+    def _apply_post(self, pos, g, rot, raw):
+        from validation.sprint import feet
+
+        fwd = (g[0] @ np.array(feet.FWD)).tolist()
+        moved = self.body.solve(
+            pos.tolist(), fwd, [raw[7:10].tolist(), raw[14:17].tolist()], raw[22:24] > 0.5
+        )
+        pos, g, rot = pos.copy(), g.copy(), rot.copy()
+        for j, (a, b) in moved.items():
+            g[j] = feet.aim(g[j], j, a, b)
+            pos[j] = b
+        for j in moved:
+            rot[j] = g[self.parents[j]].T @ g[j]
+        return pos, g, rot
 
     def step(self, t: float, raw: np.ndarray, lengths: np.ndarray) -> StepResult:
         assert self._static is not None, "call set_calibration() first"
+        if self.streaming:
+            return self._step_stream(t, raw, lengths)
         t0 = time.perf_counter()
         if self.win.push(t, raw):
             pass  # history was reset by a backwards jump; the new window starts from this frame
@@ -223,7 +351,7 @@ class LearnedRuntime:
         t1 = time.perf_counter()
         outs = self.sess.run(self._outs, {"raw": window, "static": self._static})
         t2 = time.perf_counter()
-        rot, hips = outs[0][0].astype(np.float64), outs[1][0].astype(np.float64)
+        rot, hips = outs[0][0].astype(np.float64), outs[1][0].astype(np.float64)  # ty:ignore[not-subscriptable]
         pos, g = fk(rot, hips, np.asarray(lengths, np.float64), self.rest_dirs, self.parents)
         t3 = time.perf_counter()
         return StepResult(
@@ -231,6 +359,6 @@ class LearnedRuntime:
             g,
             rot,
             hips,
-            outs[2][0].astype(np.float64) if self.has_contact else None,
+            outs[2][0].astype(np.float64) if self.has_contact else None,  # ty:ignore[not-subscriptable]
             dict(window=t1 - t0, ort=t2 - t1, fk=t3 - t2, total=t3 - t0),
         )

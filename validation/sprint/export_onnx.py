@@ -20,6 +20,13 @@ Graph I/O (``<out>.json`` carries the same plus config; ONNX ``metadata_props`` 
   out  contact[1, 2]        P(contact) left/right foot (only when the checkpoint has the head)
 Positions come from FK(rot, hips, bone lengths) in ``runtime.py`` (13 joints; tests below).
 
+Streaming checkpoints (``cfg.streaming``, Round 3) are different: they carry the LSTM state from
+frame to frame. They export as ``StreamGraph``, one 60 Hz tick per call:
+  in   raw    [1, 2, 24]    previous and current tick; static as above
+  in   h, c   [N, 1, d]     LSTM states (N = blocks x tokens), zeros at the start of a session
+  out  rot, hips, contact as above, then h_out, c_out
+A one-tick graph is what a headset runtime wants: about 1/40 of the window model's LSTM work.
+
 Exactness-preserving trim for hmdposer: the second spatial transformer is per-timestep, so only the
 newest timestep is evaluated (outputs equal ``model(feats, static)[:, -1]`` to ~1e-6, checked by
 ``--verify``).
@@ -59,7 +66,9 @@ def static_feats_np(calib: np.ndarray, skel_id: int | None) -> np.ndarray:
 def load_checkpoint(path: Path):
     ck = torch.load(path, map_location="cpu", weights_only=False)
     cfg = dict(ck["cfg"])
-    T.L = int(cfg.get("window", 40))  # train.py's module-global window (set_window() in Round 3)
+    T.L = int(  # ty:ignore[invalid-assignment]
+        cfg.get("window", 40)
+    )  # train.py's module-global window (set_window() in Round 3)
     cls = T.MODELS[cfg["model"]]
     sd = ck["model"]
     nout = int(sd["head.2.weight"].shape[0])
@@ -138,6 +147,41 @@ class StepGraph(nn.Module):
         return tuple(outs)
 
 
+class StreamGraph(nn.Module):
+    """One tick of a streaming HMDPoser with explicit LSTM state."""
+
+    def __init__(self, model: nn.Module, cfg: dict, nout: int):
+        super().__init__()
+        if cfg["model"] != "hmdposer":
+            raise ValueError("streaming export supports hmdposer only")
+        self.nout = nout
+        assert isinstance(model, T.HMDPoser)
+        self.net: T.HMDPoser = model
+        self.blocks: int = len(model.lstm)
+        self.tok: int = T.NT + 1
+        self.width: int = next(model.lstm[0].parameters()).shape[1]
+        self.register_buffer("mask", feat_mask(cfg.get("inputs", "full")))
+
+    def forward(self, raw, static, h, c):
+        feats, Q, origin, head_pc = T.make_feats_stream(raw)
+        k = self.tok
+        state = [
+            [(h[b * k + i][None], c[b * k + i][None]) for i in range(k)] for b in range(self.blocks)
+        ]
+        out, new = self.net.forward_stream(feats * self.mask, static, state)
+        out, Q = out[:, 0], Q[:, 0]
+        nj = C.NJ
+        m = T.sixd2mat(out[:, : nj * 6].reshape(-1, nj, 6) + T.ID6)
+        rot = torch.cat([(Q.transpose(-1, -2) @ m[:, 0])[:, None], m[:, 1:]], 1)
+        rel = head_pc[:, 0] + out[:, nj * 6 : nj * 6 + 3]
+        hips = (Q.transpose(-1, -2) @ rel[..., None]).squeeze(-1) + origin[:, 0]
+        outs = [rot, hips]
+        if self.nout > T.OUT:
+            outs.append(torch.sigmoid(out[:, T.OUT : T.OUT + NC]))
+        outs += [torch.cat([s[i] for b in new for s in b], 0) for i in (0, 1)]
+        return tuple(outs)
+
+
 def export(ckpt: Path, out: Path, verify: bool = True, opset: int = OPSET) -> dict:
     import onnx
 
@@ -145,18 +189,24 @@ def export(ckpt: Path, out: Path, verify: bool = True, opset: int = OPSET) -> di
         False
     )  # fused encoder-layer kernel has no ONNX symbolic
     model, cfg, ck, nout = load_checkpoint(ckpt)
-    g = StepGraph(model, cfg, nout).eval()
-    w = T.L
+    stream = bool(cfg.get("streaming"))
+    g = (StreamGraph if stream else StepGraph)(model, cfg, nout).eval()
+    w = 1 if stream else T.L
     raw = torch.randn(1, w + 1, 24)
     static = torch.randn(1, 5)
     names = ["rot", "hips"] + (["contact"] if nout > T.OUT else [])
+    inputs, in_names = (raw, static), ["raw", "static"]
+    if isinstance(g, StreamGraph):
+        z = torch.zeros(g.blocks * g.tok, 1, g.width)
+        inputs, in_names = (raw, static, z, z.clone()), ["raw", "static", "h", "c"]
+        names += ["h_out", "c_out"]
     out.parent.mkdir(parents=True, exist_ok=True)
     with torch.no_grad():
         torch.onnx.export(
             g,
-            (raw, static),
+            inputs,
             str(out),
-            input_names=["raw", "static"],
+            input_names=in_names,
             output_names=names,
             opset_version=opset,
             dynamo=False,
@@ -165,6 +215,8 @@ def export(ckpt: Path, out: Path, verify: bool = True, opset: int = OPSET) -> di
     meta = dict(
         format=FORMAT,
         window=w,
+        streaming=stream,
+        state_shape=[g.blocks * g.tok, 1, g.width] if isinstance(g, StreamGraph) else None,
         frame_hz=C.FPS,
         raw_dim=24,
         nj=C.NJ,
@@ -197,7 +249,9 @@ def export(ckpt: Path, out: Path, verify: bool = True, opset: int = OPSET) -> di
     meta["ops"] = dict(Counter(n.op_type for n in m.graph.node))
     meta["params"] = int(sum(p.numel() for p in model.parameters()))
     meta["bytes"] = out.stat().st_size
-    if verify:
+    if verify and isinstance(
+        g, StepGraph
+    ):  # streaming graphs are checked against full clips by parity.py gate
         meta["verify_max_abs"] = verify_against_torch(model, g, out, nout)
     return meta
 

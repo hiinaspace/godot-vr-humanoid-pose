@@ -71,7 +71,7 @@ def twobytwo2() -> list[str]:
     ):
         dc, dk = load(cs), load(ks)
         for s in VAL:
-            c, k = dc[(s, "clean")], dk[(s, "corrupted")]
+            c, k = dc[(s, "clean")], dk[(s, "corrupted")]  # ty:ignore[not-subscriptable]
             out.append(
                 f"| {lab} | {s[:-4]} | {c['upper_m'] * 100:.2f} / {c['lower_m'] * 100:.2f} / {c['hand_m'] * 100:.2f} / {c['jit_ratio']:.2f} | {k['upper_m'] * 100:.2f} / {k['lower_m'] * 100:.2f} / {k['hand_m'] * 100:.2f} / {k['jit_ratio']:.2f} / {k['pop_per_min']:.1f} |"
             )
@@ -217,7 +217,7 @@ def main() -> int:
         if d
         else []
     )
-    P("\n".join(clip_rows(["cmu/114/114_05"] + sitting, ts)))
+    P("\n".join(clip_rows(["cmu/114/114_05"] + sitting, ts)))  # ty:ignore[invalid-argument-type]
     return 0
 
 

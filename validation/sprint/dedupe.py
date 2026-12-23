@@ -21,7 +21,7 @@ from collections import Counter, defaultdict
 from concurrent.futures import ProcessPoolExecutor
 
 import numpy as np
-from scipy.spatial import cKDTree
+from scipy.spatial import cKDTree  # ty:ignore[unresolved-import]
 
 from validation.sprint import conventions as C
 from validation.sprint import splits as S

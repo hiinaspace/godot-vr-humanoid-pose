@@ -250,7 +250,9 @@ class Store:
         for d, m in ((0, ~use_xs), (1, use_xs)):
             if d in self.range:
                 out = torch.where(
-                    m, torch.randint(*self.range[d], (bs,), device=self.dev, generator=gen), out
+                    m,
+                    torch.randint(*self.range[d], (bs,), device=self.dev, generator=gen),  # ty:ignore[no-matching-overload]
+                    out,
                 )
         return out
 
@@ -518,7 +520,7 @@ class HMDPoser(nn.Module):
         sl = [slice(0, 6), slice(6, 12), slice(12, 15), slice(15, 18)]
         toks = [
             self.norm(
-                torch.cat([e(feats[:, :, k, s]) for e, s in zip(self.emb[k], sl, strict=True)], -1)
+                torch.cat([e(feats[:, :, k, s]) for e, s in zip(self.emb[k], sl, strict=True)], -1)  # ty:ignore[invalid-argument-type, not-iterable]
             )
             for k in range(NT)
         ]
@@ -528,7 +530,7 @@ class HMDPoser(nn.Module):
         for bi, (lstm, sp) in enumerate(zip(self.lstm, self.spatial, strict=True)):
             outs, st_b = [], []
             for k in range(NT + 1):
-                o, hc = lstm[k](x[:, :, k], None if state is None else state[bi][k])
+                o, hc = lstm[k](x[:, :, k], None if state is None else state[bi][k])  # ty:ignore[not-subscriptable]
                 outs.append(o)
                 st_b.append(hc)
             new.append(st_b)
@@ -554,7 +556,7 @@ class AvatarPoser(nn.Module):
     def forward(self, feats, static):
         b, t = feats.shape[:2]
         x = torch.cat([feats[:, :, :3].reshape(b, t, -1), static[:, None].expand(b, t, -1)], -1)
-        return self.head(self.enc(self.inp(x) + self.pos[:, :t], mask=self.mask[:t, :t]))
+        return self.head(self.enc(self.inp(x) + self.pos[:, :t], mask=self.mask[:t, :t]))  # ty:ignore[not-subscriptable]
 
 
 MODELS = {"hmdposer": HMDPoser, "avatarposer": AvatarPoser}
@@ -687,15 +689,15 @@ def corrupt_raw(raw: torch.Tensor, gen: torch.Generator, frac: float = 0.5) -> t
         lat = 1 + (r(b) < 0.5).long()
         gi = (idx[None] - lat[:, None]).clamp(min=0)
         p = p.gather(1, gi[..., None].expand(-1, -1, 3))
-        p = p + torch.randn(b, 1, 3, device=dev, generator=gen) * CORR["bias_std"][k] * u(b, 1, 1)
+        p = p + torch.randn(b, 1, 3, device=dev, generator=gen) * CORR["bias_std"][k] * u(b, 1, 1)  # ty:ignore[not-subscriptable]
         ang = (
-            2 * math.pi * idx[None, :, None] / (60.0 * CORR["drift_period"] * u(b, 1, 1))
+            2 * math.pi * idx[None, :, None] / (60.0 * CORR["drift_period"] * u(b, 1, 1))  # ty:ignore[unsupported-operator]
             + r(b, 1, 1) * 2 * math.pi
             + phase3
         )
-        p = p + CORR["drift_amp"][k] * u(b, 1, 1) * torch.cos(ang)
-        start = r(b, w) < CORR["drop_p"][k] * u(b, 1)
-        run = torch.ceil(-torch.log(r(b, w).clamp(min=1e-6)) * CORR["drop_run"][k] * u(b, 1)).clamp(
+        p = p + CORR["drift_amp"][k] * u(b, 1, 1) * torch.cos(ang)  # ty:ignore[not-subscriptable]
+        start = r(b, w) < CORR["drop_p"][k] * u(b, 1)  # ty:ignore[not-subscriptable]
+        run = torch.ceil(-torch.log(r(b, w).clamp(min=1e-6)) * CORR["drop_run"][k] * u(b, 1)).clamp(  # ty:ignore[not-subscriptable]
             min=1
         )
         covered = (
@@ -707,11 +709,12 @@ def corrupt_raw(raw: torch.Tensor, gen: torch.Generator, frac: float = 0.5) -> t
         reac = tracking & torch.cat([torch.ones_like(tracking[:, :1]), covered[:, :-1]], 1)
         exc = (
             torch.cummax(
-                torch.where(reac, idx[None] + CORR["exc_frames"][k], torch.zeros_like(idx)[None]), 1
+                torch.where(reac, idx[None] + CORR["exc_frames"][k], torch.zeros_like(idx)[None]),  # ty:ignore[not-subscriptable]
+                1,
             )[0]
             > idx
         ) & tracking
-        off = torch.randn(b, 1, 3, device=dev, generator=gen) * CORR["exc_mag"][k] * u(b, 1, 1)
+        off = torch.randn(b, 1, 3, device=dev, generator=gen) * CORR["exc_mag"][k] * u(b, 1, 1)  # ty:ignore[not-subscriptable]
         p = p + exc[..., None] * off
         out[..., sl] = torch.where(sel, p, raw[..., sl])
     return out
@@ -762,12 +765,12 @@ def batch_inputs(
     idx = window(store, g)
     wr = None
     if aug:  # CMU hand-tracker rotations come from the forearm frame: randomise the wrist
-        wr = wrist_aug(len(g), L + 1, g.device, gen)
+        wr = wrist_aug(len(g), L + 1, g.device, gen)  # ty:ignore[invalid-argument-type]
         cmu = (store.ds_dev[store.cidx[g]] == 0)[:, None, None, None, None]
         wr = torch.where(cmu, wr, torch.eye(3, device=g.device).expand_as(wr))
     raw = store.inp[idx]
     if corrupt > 0:
-        raw = corrupt_raw(raw, cgen, corrupt)
+        raw = corrupt_raw(raw, cgen, corrupt)  # ty:ignore[invalid-argument-type]
     feats, Q, origin, head_pc = make_feats(raw, wr)
     if mode != "full":
         feats = feats * feat_mask(mode, g.device)
@@ -830,6 +833,7 @@ class ModelPredictor:
     parallel_safe = False
     contact_thr = 0.5  # p(contact) threshold of the foot lock (eval.py --contact-thr)
     floor_clamp = False  # eval.py --floor-clamp: lift feet below the (GT-derived) floor plane
+    feet = False  # eval.py --feet: feet.py stepper and hand solve instead of lock/clamp/postfix
     lock_drift = (
         None  # release the foot lock when the pinned foot is this far (m) from the prediction
     )
@@ -890,10 +894,24 @@ class ModelPredictor:
         pred = self.predict_clip_meta(inputs, calib, {"dataset": clip.dataset})
         lengths = R.bone_lengths(clip.positions)
         floor_y = None
-        if self.floor_clamp:
+        if self.floor_clamp or self.feet:
             from validation.sprint import oracle_v2 as _O2
 
             floor_y = float(np.percentile(clip.positions[:, _O2.FEET, 1].min(1), 2))
+        if self.feet:
+            from validation.sprint import feet as FT
+
+            rot = FT.run_clip(
+                pred.rotations,
+                pred.root_pos,
+                lengths,
+                self.last_contact,
+                floor_y,
+                calib.height_m,
+                hands=np.stack([inputs[:, 7:10], inputs[:, 14:17]], 1),
+                valid=np.stack([inputs[:, 22], inputs[:, 23]], 1) > 0.5,
+            )
+            return O2.CanonPrediction(rotations=rot, root_pos=pred.root_pos)
         out = self.post(pred, inputs, lengths, floor_y)
         if (
             self.honest_fk
@@ -1053,7 +1071,7 @@ def train(args) -> int:
     mlflow.set_experiment("sprint-2026-10")
     rid = (run / "mlflow_run").read_text() if (run / "mlflow_run").exists() else None
     mlflow.start_run(run_id=rid, run_name=args.run)
-    (run / "mlflow_run").write_text(mlflow.active_run().info.run_id)
+    (run / "mlflow_run").write_text(mlflow.active_run().info.run_id)  # ty:ignore[unresolved-attribute]
     if rid is None:
         mlflow.log_params({k: str(v) for k, v in cfg.items()})
     gen = torch.Generator(device=dev).manual_seed(args.seed + step)
@@ -1106,7 +1124,7 @@ def train(args) -> int:
                 sstate = [
                     [(h.detach() * keep, c_.detach() * keep) for h, c_ in blk] for blk in sstate
                 ]
-            out, sstate = model.forward_stream(feats, st, sstate)
+            out, sstate = model.forward_stream(feats, st, sstate)  # ty:ignore[call-non-callable]
             r6, pc, pw = make_targets_stream(tr, idx[:, 1:], Q, origin, head_pc)
             m = vm.float() * (tr.valid[idx[:, 1:]].float() if args.gt_mask else 1.0)
             loss, terms, _ = loss_fn(
@@ -1279,7 +1297,7 @@ def overfit(args) -> int:
     finally:
         O.CALIB_NOISE = noise
     print(
-        f"OVERFIT {cid} {nfr} frames: oracle-v2 MPJPE-full {m['full'].mean() * 100:.3f} cm upper {m['upper'].mean() * 100:.3f} lower {m['lower'].mean() * 100:.3f}"
+        f"OVERFIT {cid} {nfr} frames: oracle-v2 MPJPE-full {m['full'].mean() * 100:.3f} cm upper {m['upper'].mean() * 100:.3f} lower {m['lower'].mean() * 100:.3f}"  # ty:ignore[not-subscriptable]
     )
     return 0
 
@@ -1345,7 +1363,7 @@ def main(argv=None) -> int:
         "selftest": selftest,
         "probe-wrist": probe_wrist,
         "overfit": overfit,
-    }[a.cmd](a)
+    }[a.cmd](a)  # ty:ignore[invalid-return-type]
 
 
 if __name__ == "__main__":

@@ -74,6 +74,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument("--learned-skeleton", choices=("xsens", "cmu"))
     parser.add_argument(
+        "--learned-post",
+        action="store_true",
+        default=None,
+        help="Foot stepping and hand correction (feet.BodyPost); needs a streaming model.",
+    )
+    parser.add_argument(
         "--learned-height-m",
         type=float,
         help="Override the user height (m) the model is conditioned on; the Godot overlay "
@@ -134,6 +140,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             frame=args.learned_frame,
             skeleton=args.learned_skeleton,
             height_m=args.learned_height_m,
+            post=args.learned_post,
         )
     writer = LiveCaptureParquetWriter(
         args.output_dir, session_id=args.session_id, raw_log=not args.no_raw_log

@@ -143,7 +143,7 @@ def _fit_one(args):
     inputs, calib = O.make_inputs(clip, "clean"), O.make_calib(clip)
     pred = Basis().predict_clip(inputs, calib).positions
     ok = O3.valid_mask(clip.positions)
-    Rm = _torso_frame(pred)
+    Rm = _torso_frame(pred)  # ty:ignore[invalid-argument-type]
     res = np.einsum("tji,tkj->tki", Rm, clip.positions - pred)[ok]  # residual in the torso frame
     return res.sum(0), int(ok.sum())
 
@@ -188,7 +188,7 @@ class BasisDebiased(Basis):
 
     def predict_clip_meta(self, inputs, calib, meta):
         pos = super().predict_clip(inputs, calib).positions
-        Rm = _torso_frame(pos)
+        Rm = _torso_frame(pos)  # ty:ignore[invalid-argument-type]
         return Prediction(positions=pos + np.einsum("tij,kj->tki", Rm, self.off[meta["dataset"]]))
 
 

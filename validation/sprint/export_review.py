@@ -196,8 +196,8 @@ def load_live(data_root: Path, clip_index: int):
     frames = (
         {
             n: Transform(
-                tuple(map(float, res[n][0][t])),  # ty: ignore[invalid-argument-type]
-                tuple(map(float, res[n][1][t])),  # ty: ignore[invalid-argument-type]
+                tuple(map(float, res[n][0][t])),  # ty:ignore[invalid-argument-type]
+                tuple(map(float, res[n][1][t])),  # ty:ignore[invalid-argument-type]
             )
             for n in names
         }
@@ -329,7 +329,11 @@ class Cand:
 
 
 def best_window(
-    score: np.ndarray, n: int, w: int, invalid: np.ndarray | None = None, strict: np.ndarray | None = None
+    score: np.ndarray,
+    n: int,
+    w: int,
+    invalid: np.ndarray | None = None,
+    strict: np.ndarray | None = None,
 ) -> tuple[int, int] | None:
     """Window of length w maximising the mean of the per-frame ``score`` over valid frames. Windows with
     more than MAX_INVALID_FRAC invalid frames are not allowed; None when no window qualifies."""
@@ -452,7 +456,9 @@ def quant_pos(pos: np.ndarray, origin: np.ndarray) -> np.ndarray:
 # --- clip record ----------------------------------------------------------------------------
 
 
-def build_clip_record(cid, group, win, method_pos, gt, clip, extra, clip_scores, inv=None, strict=None) -> dict:
+def build_clip_record(
+    cid, group, win, method_pos, gt, clip, extra, clip_scores, inv=None, strict=None
+) -> dict:
     f0, f1 = win
     n = f1 - f0
     gap = FPS * 3 // 4
@@ -495,7 +501,7 @@ def build_clip_record(cid, group, win, method_pos, gt, clip, extra, clip_scores,
                 {"f": f, "k": "err", "v": round(float(e[f] * 100), 1)}
                 for f in separated_top(np.where(inv, -np.inf, e), 5, gap)
             ]
-            j += [{"f": f, "k": "pop"} for f in pop_frames(gt, p) if not inv[f]][:6]
+            j += [{"f": f, "k": "pop"} for f in pop_frames(gt, p) if not inv[f]][:6]  # ty:ignore[unsupported-operator]
             sk = np.full(n, -np.inf)
             sk[1:-1] = 0.0
             sk[1:-1] = (O2._hspeed(p[:, O2.FEET]) * contact[1:-1]).max(1) * 100.0
@@ -532,7 +538,11 @@ def build_clip_record(cid, group, win, method_pos, gt, clip, extra, clip_scores,
     if gt is not None:  # Round-4c audit: raw counts of prone/cartwheel and masked-GT frames shown
         low = (gt[:, C.J["head"], 1] - gt[:, C.J["hips"], 1]) < OOD_HEAD_ABOVE_HIPS
         bad = np.asarray(strict if strict is not None else inv)
-        rec["audit"] = {"ood_window": int(low.sum()), "glitch_window": int(np.asarray(inv).sum()), "strict_window": int(bad.sum())}
+        rec["audit"] = {
+            "ood_window": int(low.sum()),
+            "glitch_window": int(np.asarray(inv).sum()),
+            "strict_window": int(bad.sum()),
+        }
     # A/B segment: the 4 s part of the window where Basis and learned differ most
     if "basis" in method_pos and "learned" in method_pos:
         w = int(AB_S * FPS)
@@ -544,9 +554,9 @@ def build_clip_record(cid, group, win, method_pos, gt, clip, extra, clip_scores,
                     per_frame_err(method_pos["basis"], gt)
                     - per_frame_err(method_pos["learned"], gt)
                 )
-                diff = (
-                    np.where(inv, 0.0, diff) - 1e3 * (inv if strict is None else strict)
-                )  # never pick a segment with glitch frames
+                diff = np.where(inv, 0.0, diff) - 1e3 * (  # ty:ignore[no-matching-overload]
+                    inv if strict is None else strict
+                )  # never pick a segment with glitch frames  # ty:ignore[unsupported-operator]
             else:
                 diff = np.linalg.norm(method_pos["basis"] - method_pos["learned"], axis=-1).mean(1)
             cs = np.concatenate([[0], np.cumsum(diff)])
@@ -661,7 +671,16 @@ def main(argv=None) -> int:
         extra["invalid_clip_frac"] = round(c.invalid_frac, 3)
         clips_out.append(
             build_clip_record(
-                c.clip_id, g, (f0, f1), mp, gt, clip, extra, scores, store[c.clip_id]["inv"][f0:f1], store[c.clip_id]["strict"][f0:f1]
+                c.clip_id,
+                g,
+                (f0, f1),
+                mp,
+                gt,
+                clip,
+                extra,
+                scores,
+                store[c.clip_id]["inv"][f0:f1],
+                store[c.clip_id]["strict"][f0:f1],
             )
         )
         log(f"  [{k + 1}/{len(chosen)}] {c.clip_id} {time.time() - t0:.0f}s")

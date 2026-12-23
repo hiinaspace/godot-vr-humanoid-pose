@@ -33,8 +33,8 @@ def macs_per_frame(model: T.HMDPoser, n_tokens: int = T.NT + 1) -> dict:
     )
     tr = 0
     for enc in model.spatial:
-        for layer in enc.layers:
-            d, ff = layer.self_attn.embed_dim, layer.linear1.out_features
+        for layer in enc.layers:  # ty:ignore[not-iterable]
+            d, ff = layer.self_attn.embed_dim, layer.linear1.out_features  # ty:ignore[unresolved-attribute]
             tr += n_tokens * (4 * d * d + 2 * d * ff) + 2 * n_tokens * n_tokens * d
     out["transformer"] = tr
     out["head"] = sum(
@@ -50,7 +50,7 @@ if __name__ == "__main__":
         ck = torch.load(sys.argv[1], map_location="cpu", weights_only=False)
         model = T.build_model(ck["cfg"])
         model.load_state_dict(ck["model"])
-    c = macs_per_frame(model)
+    c = macs_per_frame(model)  # ty:ignore[invalid-argument-type]
     p = sum(x.numel() for x in model.parameters())
     print({k: f"{v / 1e6:.2f} M" for k, v in c.items()}, f"params {p / 1e6:.2f} M")
     print(

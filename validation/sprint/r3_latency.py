@@ -68,14 +68,14 @@ def main() -> int:
             a = acc[key]
             a["jp"] += O.jerk_norms(pos).sum()
             a["jg"] += jg.sum()
-            a["n"] += jg.size
+            a["n"] += jg.size  # ty:ignore[unsupported-operator]
             e = np.linalg.norm(pos - clip.positions, axis=-1)
-            a["up"].append(e[:, C.UPPER_IDX].mean())
-            a["lo"].append(e[:, C.LOWER_IDX].mean())
+            a["up"].append(e[:, C.UPPER_IDX].mean())  # ty:ignore[unresolved-attribute]
+            a["lo"].append(e[:, C.LOWER_IDX].mean())  # ty:ignore[unresolved-attribute]
             if key != (0, 0):
                 lags = np.arange(0, 8.01, 0.25)
                 errs = [np.linalg.norm(delayed(raw, s)[8:] - pos[8:], axis=-1).mean() for s in lags]
-                a["lag"].append(float(lags[int(np.argmin(errs))]))
+                a["lag"].append(float(lags[int(np.argmin(errs))]))  # ty:ignore[unresolved-attribute]
     lines = [
         "| min cutoff Hz | beta | jitter / GT | MPJPE upper cm | lower cm | added latency (frames) | (ms) |",
         "|---|---|---|---|---|---|---|",
@@ -86,7 +86,7 @@ def main() -> int:
         row = dict(
             cutoff=key[0],
             beta=key[1],
-            jit_ratio=a["jp"] / a["jg"],
+            jit_ratio=a["jp"] / a["jg"],  # ty:ignore[unsupported-operator]
             upper_cm=100 * float(np.mean(a["up"])),
             lower_cm=100 * float(np.mean(a["lo"])),
             lag_frames=lag,

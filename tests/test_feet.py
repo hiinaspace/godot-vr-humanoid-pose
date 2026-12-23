@@ -1,0 +1,169 @@
+"""Round 5: foot controller (feet.py) and the stateful streaming runtime."""
+
+from __future__ import annotations
+
+import math
+from typing import Any
+
+import numpy as np
+import pytest
+
+from validation.sprint import conventions as C
+from validation.sprint import feet as F
+from validation.sprint import rest as R
+from validation.sprint import runtime as RT
+
+J = C.J
+DT = 1 / 60
+
+
+def lengths():
+    return np.linalg.norm(C.template_offsets("xsens", 1.7, 0.58), axis=-1)
+
+
+def drive(path, contact: Any = (1.0, 1.0), head=None, n=240, cfg=None):
+    """path(t) -> hips [x, z]; model feet hang 10 cm beside the hips. Returns feet [T,2,3]."""
+    ctl, out, modes = F.FootController(cfg), [], []
+    for i in range(n):
+        x, z = path(i * DT)
+        h = 1.6 if head is None else head(i * DT)
+        feet = [[x + 0.1, 0.02, z], [x - 0.1, 0.02, z]]
+        c = contact(i * DT) if callable(contact) else contact
+        ctl_out = ctl.targets(feet, [x, h * 0.55, z], [x, h, z], c, 0.0, 1.6, 0.92)
+        out.append(ctl_out)
+        modes.append((ctl.body, ctl.feet[0].mode, ctl.feet[1].mode))
+    return np.array(out), modes
+
+
+def test_standing_still_never_moves_a_foot():
+    sway = lambda t: (0.03 * math.sin(2.1 * t), 0.04 * math.sin(1.3 * t))  # noqa: E731
+    out, _ = drive(sway, n=600)
+    assert np.abs(np.diff(out[..., [0, 2]], axis=0)).max() == 0.0
+
+
+def test_walking_plants_are_exact_and_steps_alternate():
+    out, modes = drive(lambda t: (0.0, 1.0 * t), n=360)
+    planted = np.array([[m[1] == F.PLANTED, m[2] == F.PLANTED] for m in modes])
+    d = np.linalg.norm(np.diff(out[..., [0, 2]], axis=0), axis=-1)
+    both = planted[1:] & planted[:-1]
+    assert d[both].max() < 1e-12  # a planted foot does not slide at all
+    assert planted[120:].any(1).all()  # steady walking: never both in the air
+    starts = [
+        (i, k) for k in (0, 1) for i in range(1, 360) if planted[i - 1, k] and not planted[i, k]
+    ]
+    order = [k for _, k in sorted(starts)]
+    assert len(order) >= 6 and all(a != b for a, b in zip(order, order[1:], strict=False))
+    assert np.abs(out[-1, :, 2] - 6.0).max() < 0.7  # the feet keep up with the body
+
+
+def test_low_crouch_walk_still_steps():
+    out, modes = drive(lambda t: (0.0, 0.6 * t), head=lambda t: 0.85, n=360)
+    assert {m[0] for m in modes[60:]} == {F.STAND}
+    assert max(
+        np.linalg.norm(np.diff(out[60:, k][:, [0, 2]], axis=0), axis=-1).max() for k in (0, 1)
+    )
+    still = np.linalg.norm(np.diff(out[60:, :, [0, 2]], axis=0), axis=-1) == 0
+    assert still.any(1).mean() > 0.95  # one foot is always planted
+
+
+def test_sitting_on_the_floor_frees_the_feet():
+    _, modes = drive(lambda t: (0.0, 0.0), head=lambda t: 1.6 if t < 1 else 0.7, n=240)
+    assert modes[30] == (F.STAND, F.PLANTED, F.PLANTED)
+    assert modes[-1] == (F.LOW, F.FREE, F.FREE)
+
+
+def test_jump_is_airborne_and_lands():
+    head = lambda t: 1.6 + (max(0.0, 2.2 * (t - 1) - 4.9 * (t - 1) ** 2) if t > 1 else 0)  # noqa: E731
+    air = lambda t: (0.0, 0.0) if 0.9 < t < 1.45 else (1.0, 1.0)  # noqa: E731
+    _, modes = drive(lambda t: (0.0, 0.0), contact=air, head=head, n=180)
+    assert F.AIR in {m[0] for m in modes}
+    assert modes[-1] == (F.STAND, F.PLANTED, F.PLANTED)
+
+
+def test_leg_solve_keeps_bone_lengths_and_never_snaps_straight():
+    hip, fwd, pole, knees = [0.0, 0.9, 0.0], [0.0, 0.0, 1.0], None, []
+    for i in range(200):
+        t = [0.0, 0.0, 0.0 + i * 0.004]  # slides out of reach
+        k, f, pole = F.solve_leg(hip, [0.0, 0.45, 0.02], t, 0.44, 0.44, pole, fwd)
+        assert math.dist(hip, k) == pytest.approx(0.44, abs=1e-6)
+        assert math.dist(k, f) == pytest.approx(0.44, abs=1e-6)
+        assert math.dist(hip, f) < 0.88
+        knees.append(k)
+    assert np.linalg.norm(np.diff(knees, axis=0), axis=-1).max() < 0.02
+
+
+def test_foot_is_kept_a_foldable_distance_from_the_hip():
+    g = F.clear_hip([0.0, 0.2, 0.0], [0.02, 0.0, 0.0], 0.88, [0.0, 0.0, 1.0])
+    assert math.dist(g, [0.0, 0.2, 0.0]) == pytest.approx(F.FOLD * 0.88)
+    assert g[1] == 0.0 and g[2] > 0
+
+
+def test_matrix_aim_matches_quaternion_aim():
+    rng = np.random.default_rng(1)
+    for _ in range(20):
+        q = C.qnorm(rng.normal(size=4))
+        m = np.stack([C.qrotate(q, e) for e in np.eye(3)], 1)
+        p, n = rng.normal(size=3), rng.normal(size=3)
+        got = F.aim(m, J["left_knee"], p, n) @ R.REST_DIRS[J["left_knee"]]
+        np.testing.assert_allclose(got, (n - p) / np.linalg.norm(n - p), atol=1e-9)
+
+
+@pytest.fixture(scope="module")
+def stream_rt(tmp_path_factory):
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("onnxruntime")
+    from validation.sprint import export_onnx as X
+    from validation.sprint import train as T
+
+    torch.manual_seed(0)
+    model = T.HMDPoser(d=32, heads=4, ff=64, nout=T.OUT + 2).eval()
+    cfg = dict(model="hmdposer", window=40, streaming=True, contact_loss=1.0)
+    d = tmp_path_factory.mktemp("s")
+    torch.save(dict(cfg=cfg, model=model.state_dict()), d / "m.pt")
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(X, "load_checkpoint", lambda p: (model, cfg, {}, T.OUT + 2))
+        X.export(d / "m.pt", d / "m.onnx")
+    return model, cfg, d / "m.onnx"
+
+
+def raw_stream(n, seed=0):
+    rng = np.random.default_rng(seed)
+    base = [0.3, 1.65, -0.2, 0, 0, 0, 1, 0.5, 1.2, 0.2, 0, 0, 0, 1, 0.1, 1.2, 0.3, 0, 0, 0, 1]
+    x = np.array(base + [1, 1, 1]) + np.cumsum(rng.normal(0, 0.004, (n, 24)), 0)
+    x[:, 21:] = 1
+    for _, qs in RT.TRACKERS:
+        x[:, qs] /= np.linalg.norm(x[:, qs], axis=-1, keepdims=True)
+    return x.astype(np.float32).astype(np.float64)
+
+
+@pytest.mark.parametrize("post", [False, True])
+def test_stream_runtime_equals_offline(stream_rt, post):
+    from validation.sprint import oracle as O
+    from validation.sprint import train as T
+
+    model, cfg, path = stream_rt
+    x, L, cal = raw_stream(150), lengths(), O.Calib(1.7, 0.58, 0.35)
+    pred = T.ModelPredictor(model, cfg, "t", dev="cpu")
+    off = pred.predict_clip_meta(x, cal, {"dataset": "xsens"})
+    rot = off.rotations
+    if post:
+        hands = np.stack([x[:, 7:10], x[:, 14:17]], 1)
+        rot = F.run_clip(rot, off.root_pos, L, pred.last_contact, 0.0, 1.7, hands=hands)
+    want = R.fk(rot, off.root_pos, L)
+    rt = RT.LearnedRuntime(path, post=post)
+    rt.set_calibration((1.7, 0.58, 0.35))
+    got = np.stack([rt.step(k / 60, x[k], L).positions for k in range(len(x))])
+    np.testing.assert_allclose(got, want, atol=2e-4)
+    rt.reset()  # a new session starts from a clean state
+    np.testing.assert_allclose(rt.step(9.0, x[0], L).positions, got[0], atol=1e-9)
+
+
+def test_stream_runtime_at_90hz_ticks_at_60(stream_rt):
+    rt = RT.LearnedRuntime(stream_rt[2], post=True)
+    rt.set_calibration((1.7, 0.58, 0.35))
+    x, L = raw_stream(180, 3), lengths()
+    ticks = [rt.step(k / 90, x[k], L).timing["ticks"] for k in range(180)]
+    assert set(ticks) <= {0, 1} and sum(ticks) == 120
+    # between ticks the body follows the head
+    r = rt.step(180 / 90 + 0.001, x[-1] + np.r_[0.01, np.zeros(23)], L)
+    assert np.isfinite(r.positions).all() and np.isfinite(r.global_rot).all()

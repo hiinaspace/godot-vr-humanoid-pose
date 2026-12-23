@@ -76,6 +76,7 @@ def main(argv=None) -> int:
         action="store_true",
         help="only the paced round-trip phase, against the trivial estimator (protocol + JSON cost, no model)",
     )
+    ap.add_argument("--post", action="store_true", help="feet + hands (feet.BodyPost)")
     a = ap.parse_args(argv)
 
     work = (a.work or REPO / ".cache/r4a" / f"parity_{a.ckpt.parent.name}").resolve()
@@ -89,7 +90,13 @@ def main(argv=None) -> int:
         print("building fixture", flush=True)
         P.fixture(
             argparse.Namespace(
-                ckpt=a.ckpt, onnx=onnx, out=fix, frames=a.frames, threads=1, clip=a.clip
+                ckpt=a.ckpt,
+                onnx=onnx,
+                out=fix,
+                frames=a.frames,
+                threads=1,
+                clip=a.clip,
+                post=a.post,
             )
         )
 
@@ -109,6 +116,7 @@ def main(argv=None) -> int:
             "model",
             "--learned-threads",
             str(a.threads),
+            *(["--learned-post"] if a.post else []),
             "--port",
             str(a.port),
             "--no-raw-log",

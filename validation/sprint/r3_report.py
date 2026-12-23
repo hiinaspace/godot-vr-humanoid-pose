@@ -200,7 +200,7 @@ def twobytwo(clean_stem: str, aug_stem: str) -> list[str]:
                 f"{r['upper_m'] * 100:.2f} / {r['lower_m'] * 100:.2f} / {r['hand_m'] * 100:.2f}"
             )  # noqa: E731
             lines.append(
-                f"| {lab} | {s[:-4]} | {f(c)} | {f(k)} | {c['jit_ratio']:.2f} | {k['jit_ratio']:.2f} |"
+                f"| {lab} | {s[:-4]} | {f(c)} | {f(k)} | {c['jit_ratio']:.2f} | {k['jit_ratio']:.2f} |"  # ty:ignore[not-subscriptable]
             )
     return lines
 

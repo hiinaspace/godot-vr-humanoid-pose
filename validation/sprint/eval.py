@@ -35,8 +35,19 @@ def main(argv=None) -> int:
     ap.add_argument(
         "--lock-drift", type=float, default=None, help="release the foot lock beyond this drift (m)"
     )
-    ap.add_argument("--floor-clamp", action="store_true", help="lift feet below the floor plane (post.floor_clamp)")
-    ap.add_argument("--device", default="cuda", help="cuda | cpu (cpu avoids the GPU lock for small evals)")
+    ap.add_argument(
+        "--feet",
+        action="store_true",
+        help="feet.py stepper + hands (replaces lock, clamp, postfix)",
+    )
+    ap.add_argument(
+        "--floor-clamp",
+        action="store_true",
+        help="lift feet below the floor plane (post.floor_clamp)",
+    )
+    ap.add_argument(
+        "--device", default="cuda", help="cuda | cpu (cpu avoids the GPU lock for small evals)"
+    )
     ap.add_argument("--footlock", action="store_true", help="causal foot lock (needs contact head)")
     ap.add_argument(
         "--split",
@@ -68,7 +79,10 @@ def main(argv=None) -> int:
         predictor.contact_thr = args.contact_thr
         predictor.lock_drift = args.lock_drift
         predictor.floor_clamp = args.floor_clamp
-        predictor.needs_gt = predictor.needs_gt or args.floor_clamp
+        predictor.feet = args.feet
+        predictor.needs_gt = predictor.needs_gt or args.floor_clamp or args.feet
+        if args.feet:
+            predictor.name += "+feet"
         if args.floor_clamp:
             predictor.name += "+floorclamp"
         name = predictor.name
