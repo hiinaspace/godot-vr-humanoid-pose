@@ -602,6 +602,10 @@ def _attachment_from_message(value: Any) -> TrackerAttachment | None:
     )
 
 
+def _measured_transform(value: Any) -> Transform | None:
+    return _transform_from_message(value) if isinstance(value, Mapping) else None
+
+
 def _calibration_from_message(value: Mapping[str, Any]) -> AvatarCalibration:
     bone_lengths = value.get("bone_lengths_m")
     return AvatarCalibration(
@@ -614,12 +618,8 @@ def _calibration_from_message(value: Mapping[str, Any]) -> AvatarCalibration:
         else {},
         avatar_scale=_float_or_default(value.get("avatar_scale"), 1.0),
         eye_to_head=_transform_from_message(_mapping_or_empty(value.get("eye_to_head"))),
-        left_controller_to_wrist=_transform_from_message(
-            _mapping_or_empty(value.get("left_controller_to_wrist")),
-        ),
-        right_controller_to_wrist=_transform_from_message(
-            _mapping_or_empty(value.get("right_controller_to_wrist")),
-        ),
+        left_controller_to_wrist=_measured_transform(value.get("left_controller_to_wrist")),
+        right_controller_to_wrist=_measured_transform(value.get("right_controller_to_wrist")),
         foot_height_m=_float_or_default(value.get("foot_height_m"), 0.08),
         human_height_m=_float_or_default(value.get("human_height_m"), 1.7),
     )

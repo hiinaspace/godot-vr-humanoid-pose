@@ -66,7 +66,6 @@ def _ry(deg: float) -> np.ndarray:
 # R_model = R_sample @ M : sample local -Z (grip forward) -> model fingers axis (+X left, -X right)
 # Fallback until a T-pose has measured controller_to_wrist (live_tracker_calibration.gd).
 HAND_M = {"left": _ry(90.0), "right": _ry(-90.0)}
-IDENTITY = Transform()
 # The training head tracker is this far above the head joint in WORLD axes, whatever the head tilt
 # (conventions.TRACKER_LOCAL_OFFSET_M; its 2 cm world-z part has no fixed direction for a user).
 HEAD_TRACKER_UP = 0.08
@@ -170,13 +169,13 @@ class LearnedEstimator:
             p = np.array(tr.transform.position, np.float64)
             q = np.asarray(tr.transform.rotation, np.float64)
             if self.frame == "godot":
-                m = _quat_to_mat(q)
+                m, measured = _quat_to_mat(q), to_wrist.get(side)
                 if side == "head":
                     if any(cal.eye_to_head.position):
                         p += m @ np.asarray(cal.eye_to_head.position) + (0.0, HEAD_TRACKER_UP, 0.0)
-                elif to_wrist[side] != IDENTITY:  # measured in a T-pose
-                    p += m @ np.asarray(to_wrist[side].position)
-                    q = RT.rotmat_to_quat(m @ _quat_to_mat(to_wrist[side].rotation))
+                elif measured is not None:
+                    p += m @ np.asarray(measured.position)
+                    q = RT.rotmat_to_quat(m @ _quat_to_mat(measured.rotation))
                 else:
                     q = RT.rotmat_to_quat(m @ HAND_M[side])
             p[1] -= floor

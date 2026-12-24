@@ -400,3 +400,10 @@ axes) through the full sidecar path. `r5_robo` plus foot controller, 12 val clip
 headset offset or 5 cm in the floor cost at most 2 cm.
 **Does not show:** that the assumed offsets fit a real headset and controllers. The synthetic devices use the same offsets the correction
 assumes, so "all calibrated" is a best case, and hand rotation was exact in every row. The Xsens columns are two clips. No headset has run this.
+
+Review by a different model (astra, from the code) confirmed the hand axes, height, floor and transport, and found three defects, now fixed with tests:
+one skeletal wrist plus one grip got the same 8 cm offset; a measured mapping that happens to be identity was replaced by the 90 degree fallback;
+a refused T-pose still started the recording (it now says why and starts over).
+Left as is: training also puts the head tracker 2 cm along world +Z, which has no fixed direction for a user. Adding it changes the errors above by
+0.5 cm or less, in both directions. Open: arms held 15 degrees low during the T-pose are accepted and move the elbows by up to 6 cm; a controller that switches
+between grip and skeletal wrist after the T-pose needs a new one.

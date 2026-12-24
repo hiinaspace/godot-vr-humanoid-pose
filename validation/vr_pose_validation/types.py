@@ -66,8 +66,9 @@ class AvatarCalibration:
     bone_lengths_m: Mapping[str, float] = field(default_factory=dict)
     avatar_scale: float = 1.0
     eye_to_head: Transform = field(default_factory=Transform)
-    left_controller_to_wrist: Transform = field(default_factory=Transform)
-    right_controller_to_wrist: Transform = field(default_factory=Transform)
+    # None until a T-pose has measured them; identity is a valid measurement.
+    left_controller_to_wrist: Transform | None = None
+    right_controller_to_wrist: Transform | None = None
     foot_height_m: float = 0.08
     human_height_m: float = 1.7
 

@@ -49,6 +49,17 @@ def test_calibrated_devices_give_back_the_training_trackers():
             np.testing.assert_allclose(M(raw[qs]), M(q), atol=1e-6)
 
 
+def test_measured_identity_is_not_the_uncalibrated_fallback():
+    est = object.__new__(L.LearnedEstimator)
+    est.frame = "godot"
+    s = TrackedPoseSample(0.0, *[_state((k, 1.0, 0.0), (0, 0, 0, 1)) for k in range(3)])
+    same = _tr((0, 0, 0), (0, 0, 0, 1))
+    measured = AvatarCalibration(left_controller_to_wrist=same, right_controller_to_wrist=same)
+    qs = L.RT.TRACKERS[1][1]
+    np.testing.assert_allclose(est._raw(s, measured)[qs], (0, 0, 0, 1), atol=1e-9)
+    assert abs(est._raw(s, AvatarCalibration())[qs][1]) > 0.7
+
+
 def test_model_frame_is_passed_through():
     est = object.__new__(L.LearnedEstimator)
     est.frame = "model"

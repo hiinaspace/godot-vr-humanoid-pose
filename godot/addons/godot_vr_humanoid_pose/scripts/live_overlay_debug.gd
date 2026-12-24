@@ -960,10 +960,14 @@ func _update_countdown_capture_state(
 		_phase_remaining_s -= delta
 		if _phase_remaining_s > 0.0:
 			return
+	# SparsePoser has its own alignment step; everyone else must hold a real T-pose or start over.
+	if not _calibrate_body(sample, devices) and not sparseposer_calibration_enabled:
+		_capture_phase = "idle"
+		_requires_gaze_release = true
+		return
 	var calibration_sample = sample.duplicate(true)
 	calibration_sample["hmd"] = head_tracker
 	_tracker_calibration = _tracker_calibrator.build_calibration(calibration_sample, devices)
-	_calibrate_body(sample, devices)
 	var controller_bindings = _controller_bindings_from_devices(devices, head_tracker)
 	if not controller_bindings.is_empty():
 		_tracker_calibration["controller_bindings"] = controller_bindings
@@ -997,25 +1001,29 @@ func _update_countdown_capture_state(
 	)
 
 
-func _calibrate_body(sample: Dictionary, devices: Array) -> void:
-	var wrist_poses = 0
+func _calibrate_body(sample: Dictionary, devices: Array) -> bool:
+	var inset = {"left": TrackerCalibration.GRIP_TO_WRIST_M, "right": TrackerCalibration.GRIP_TO_WRIST_M}
 	for device in devices:
 		if str(device.get("wrist_transform_source", "")).begins_with("openvr_skeleton"):
-			wrist_poses += 1
+			for side in inset:
+				if str(device.get("device_id", "?")) == str(sample.get(side + "_hand", {}).get("device_id", "")):
+					inset[side] = 0.0
 	var body = _tracker_calibrator.body_from_tpose(
 		sample.get("hmd", {}),
 		sample.get("left_hand", {}),
 		sample.get("right_hand", {}),
 		float(grounding.get("floor_height_m", 0.0)),
-		0.0 if wrist_poses >= 2 else TrackerCalibration.GRIP_TO_WRIST_M
+		inset
 	)
 	if body.has("error"):
-		_body_status = "body not calibrated: %s" % body["error"]
-	else:
-		calibration["bone_lengths_m"] = {}
-		calibration.merge(body, true)
-		_body_status = "head joint %.2f m" % float(body["human_height_m"])
+		_body_status = "try again: %s" % body["error"]
+		print("Body calibration: ", _body_status)
+		return false
+	calibration["bone_lengths_m"] = {}
+	calibration.merge(body, true)
+	_body_status = "head joint %.2f m" % float(body["human_height_m"])
 	print("Body calibration: ", _body_status)
+	return true
 
 
 func _update_align_capture_state(confirm_pressed: bool, sample: Dictionary) -> void:
@@ -1288,6 +1296,8 @@ func _headlocked_prompt_text() -> String:
 		and _capture_phase in ["settle", "recording", "complete"]
 	):
 		return "estimate error\n%s" % _last_estimate_error.left(42)
+	if _capture_phase == "idle" and _body_status.begins_with("try again"):
+		return _body_status
 	if _capture_phase == "countdown":
 		if sparseposer_calibration_enabled:
 			return "face +Z arrow\npress trigger"

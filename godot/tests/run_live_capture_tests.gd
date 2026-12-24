@@ -70,7 +70,7 @@ func _tpose_devices() -> Dictionary:
 
 func _test_body_from_tpose_recovers_known_offsets() -> void:
 	var d = _tpose_devices()
-	var out = TrackerCalibration.new().body_from_tpose(d["hmd"], d["left"], d["right"], 0.1, 0.08)
+	var out = TrackerCalibration.new().body_from_tpose(d["hmd"], d["left"], d["right"], 0.1, {"left": 0.08, "right": 0.08})
 	_assert_true("tpose accepted", not out.has("error"))
 	_assert_true("tpose height", absf(float(out.get("human_height_m", 0.0)) - 1.55) < 1e-4)
 	var arm = 0.5 * (1.40 - 1.55 * 0.35 / 1.7)
@@ -90,17 +90,31 @@ func _test_body_from_tpose_recovers_known_offsets() -> void:
 func _test_body_from_tpose_rejects_other_poses() -> void:
 	var calibrator = TrackerCalibration.new()
 	var d = _tpose_devices()
-	_assert_true("swapped hands", calibrator.body_from_tpose(d["hmd"], d["right"], d["left"], 0.1, 0.08).has("error"))
-	_assert_true("wrong floor", calibrator.body_from_tpose(d["hmd"], d["left"], d["right"], -1.0, 0.08).has("error"))
+	_assert_true("swapped hands", calibrator.body_from_tpose(d["hmd"], d["right"], d["left"], 0.1, {"left": 0.08, "right": 0.08}).has("error"))
+	_assert_true("wrong floor", calibrator.body_from_tpose(d["hmd"], d["left"], d["right"], -1.0, {"left": 0.08, "right": 0.08}).has("error"))
 	var down = d["left"].duplicate(true)
 	down["transform"]["position"][1] -= 0.6
-	_assert_true("arm down", calibrator.body_from_tpose(d["hmd"], down, d["right"], 0.1, 0.08).has("error"))
+	_assert_true("arm down", calibrator.body_from_tpose(d["hmd"], down, d["right"], 0.1, {"left": 0.08, "right": 0.08}).has("error"))
 	var overlay = LiveOverlayDebug.new()
 	var before = overlay.calibration.duplicate(true)
 	overlay._calibrate_body(_three_point_sample(Vector3(0.0, 1.65, 0.0), 1.0), [])
 	_assert_true("failed calibration keeps defaults", overlay.calibration == before)
 	overlay._calibrate_body({"hmd": d["hmd"], "left_hand": d["left"], "right_hand": d["right"]}, [])
 	_assert_true("calibration reaches estimator", overlay._estimator_calibration().has("left_controller_to_wrist"))
+	var wrist_left = {"hmd": d["hmd"], "left_hand": d["left"].duplicate(), "right_hand": d["right"].duplicate()}
+	wrist_left["left_hand"]["device_id"] = "L"
+	wrist_left["right_hand"]["device_id"] = "R"
+	overlay._calibrate_body(wrist_left, [{"device_id": "L", "wrist_transform_source": "openvr_skeleton_x"}])
+	var insets = []
+	for side in ["left", "right"]:
+		var p = overlay.calibration[side + "_controller_to_wrist"]["position"]
+		insets.append(Vector3(p[0], p[1], p[2]).length())
+	_assert_true("one skeletal wrist, one grip", absf(insets[0]) < 1e-5 and absf(insets[1] - 0.08) < 1e-5)
+	overlay._capture_phase = "countdown"
+	overlay._phase_remaining_s = 0.0
+	var arms_down = _three_point_sample(Vector3(0.0, 1.65, 0.0), 1.0)
+	overlay._update_countdown_capture_state(0.1, arms_down, [], arms_down["hmd"])
+	_assert_eq("refused pose starts over", overlay._capture_phase, "idle")
 	overlay.free()
 
 

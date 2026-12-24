@@ -57,9 +57,10 @@ func build_calibration(sample: Dictionary, devices: Array) -> Dictionary:
 
 # One T-pose frame (arms out, palms down) gives standing head-joint height, arm length and the
 # controller-to-wrist transforms, whatever axes the runtime uses for its controller poses.
-# `head` is the estimator head (+Z forward). Returns {"error": text} if it is not a T-pose.
+# `head` is the estimator head (+Z forward); `inset` holds the grip-to-wrist distance per side, 0 for a
+# pose that is already the wrist. Returns {"error": text} if it is not a T-pose.
 func body_from_tpose(
-    head: Dictionary, left: Dictionary, right: Dictionary, floor_m: float, grip_to_wrist_m: float
+    head: Dictionary, left: Dictionary, right: Dictionary, floor_m: float, inset: Dictionary
 ) -> Dictionary:
     var head_basis = Basis(_tracker_rotation(head))
     var joint = _tracker_position(head) + head_basis * EYE_TO_HEAD_JOINT
@@ -95,10 +96,10 @@ func body_from_tpose(
         var device = Basis(_tracker_rotation(left if side == "left" else right))
         var to_device = device.transposed()
         result[side + "_controller_to_wrist"] = {
-            "position": _vector_to_json(to_device * (-outward * grip_to_wrist_m)),
+            "position": _vector_to_json(to_device * (-outward * float(inset[side]))),
             "rotation": _quaternion_to_json((to_device * body).get_rotation_quaternion()),
         }
-    var arm = 0.5 * (span - 2.0 * grip_to_wrist_m - SHOULDER_PER_HEIGHT * height)
+    var arm = 0.5 * (span - float(inset["left"]) - float(inset["right"]) - SHOULDER_PER_HEIGHT * height)
     if absf(arm / (ARM_PER_HEIGHT * height) - 1.0) <= 0.2:
         result["bone_lengths_m"] = {"arm_length": arm}
     return result
