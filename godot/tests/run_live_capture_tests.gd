@@ -11,6 +11,8 @@ func _init() -> void:
 	_test_stream_message_is_json_safe()
 	_test_stream_estimate_request_is_json_safe()
 	_test_tracker_calibration_infers_common_t_pose_roles()
+	_test_body_from_tpose_recovers_known_offsets()
+	_test_body_from_tpose_rejects_other_poses()
 	_test_live_estimator_sample_uses_three_point_input_by_default()
 	_test_live_sample_prefers_openvr_devices()
 	_test_live_sample_prefers_controller_wrist_pose()
@@ -38,6 +40,68 @@ func _init() -> void:
 	_test_live_director_redo_reruns_same_run()
 	_test_live_director_tags_frame_and_flush_with_run()
 	_finish()
+
+
+func _pose(position: Vector3, basis: Basis) -> Dictionary:
+	var q = basis.get_rotation_quaternion()
+	return {"transform": {"position": [position.x, position.y, position.z], "rotation": [q.x, q.y, q.z, q.w]}}
+
+
+# A person of known size, turned 70 degrees, on a floor 0.1 m up, looking 30 degrees down, holding
+# controllers whose axes are arbitrary.
+func _tpose_devices() -> Dictionary:
+	var body = Basis(Vector3.UP, deg_to_rad(70.0))
+	var joint = Vector3(0.4, 0.1 + 1.55, -0.7)
+	var gaze = body * Basis(Vector3.RIGHT, deg_to_rad(30.0))
+	var wrists = {
+		"left": joint + body * Vector3(0.70, -0.15, 0.0),
+		"right": joint + body * Vector3(-0.70, -0.15, 0.0),
+	}
+	var grips = {"left": Basis.from_euler(Vector3(0.7, -1.1, 0.4)), "right": Basis.from_euler(Vector3(-0.3, 2.0, 1.0))}
+	return {
+		"body": body,
+		"wrists": wrists,
+		"grips": grips,
+		"hmd": _pose(joint - gaze * TrackerCalibration.EYE_TO_HEAD_JOINT, gaze),
+		"left": _pose(wrists["left"] + body * Vector3(0.08, 0.0, 0.0), grips["left"]),
+		"right": _pose(wrists["right"] + body * Vector3(-0.08, 0.0, 0.0), grips["right"]),
+	}
+
+
+func _test_body_from_tpose_recovers_known_offsets() -> void:
+	var d = _tpose_devices()
+	var out = TrackerCalibration.new().body_from_tpose(d["hmd"], d["left"], d["right"], 0.1, 0.08)
+	_assert_true("tpose accepted", not out.has("error"))
+	_assert_true("tpose height", absf(float(out.get("human_height_m", 0.0)) - 1.55) < 1e-4)
+	var arm = 0.5 * (1.40 - 1.55 * 0.35 / 1.7)
+	_assert_true("tpose arm", absf(float(out.get("bone_lengths_m", {}).get("arm_length", 0.0)) - arm) < 1e-4)
+	for side in ["left", "right"]:
+		var fix: Dictionary = out[side + "_controller_to_wrist"]
+		var p = fix["position"]
+		var q = fix["rotation"]
+		var grip: Basis = d["grips"][side]
+		var device = d[side]["transform"]["position"]
+		var wrist = Vector3(device[0], device[1], device[2]) + grip * Vector3(p[0], p[1], p[2])
+		_assert_true("tpose wrist " + side, wrist.distance_to(d["wrists"][side]) < 1e-4)
+		var hand = grip * Basis(Quaternion(q[0], q[1], q[2], q[3]))
+		_assert_true("tpose hand axes " + side, hand.is_equal_approx(d["body"]))
+
+
+func _test_body_from_tpose_rejects_other_poses() -> void:
+	var calibrator = TrackerCalibration.new()
+	var d = _tpose_devices()
+	_assert_true("swapped hands", calibrator.body_from_tpose(d["hmd"], d["right"], d["left"], 0.1, 0.08).has("error"))
+	_assert_true("wrong floor", calibrator.body_from_tpose(d["hmd"], d["left"], d["right"], -1.0, 0.08).has("error"))
+	var down = d["left"].duplicate(true)
+	down["transform"]["position"][1] -= 0.6
+	_assert_true("arm down", calibrator.body_from_tpose(d["hmd"], down, d["right"], 0.1, 0.08).has("error"))
+	var overlay = LiveOverlayDebug.new()
+	var before = overlay.calibration.duplicate(true)
+	overlay._calibrate_body(_three_point_sample(Vector3(0.0, 1.65, 0.0), 1.0), [])
+	_assert_true("failed calibration keeps defaults", overlay.calibration == before)
+	overlay._calibrate_body({"hmd": d["hmd"], "left_hand": d["left"], "right_hand": d["right"]}, [])
+	_assert_true("calibration reaches estimator", overlay._estimator_calibration().has("left_controller_to_wrist"))
+	overlay.free()
 
 
 func _test_stream_message_is_json_safe() -> void:

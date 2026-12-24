@@ -27,8 +27,16 @@ uv run python -m validation.sprint.run_model_parity --ckpt $CK --onnx .cache/run
 uv run python -m validation.sprint.cache_raw --help   # then: python -m validation.sprint.feet_eval --raw .cache/feet/raw
 ```
 
-Still open before a headset session: Godot always sends height 1.7 m; the floor is assumed at 0; the
-hand-frame mapping has never been checked on a headset.
+Calibration (2026-12-24): the overlay's countdown T-pose (arms out, palms down) now measures the standing
+head-joint height, the arm length and the controller-to-wrist transforms, and sends them with every request.
+The sidecar moves the headset point to the head joint with the head's own rotation, then up 8 cm in world
+axes, which is where the training tracker sits. `--floor-height M` (Godot user argument) sets the floor;
+`--learned-height-m` on the sidecar still overrides the measured height. The settle prompt shows the result
+or why the pose was refused. What each part is worth: `ROUNDS.md`, "Calibration from one T-pose".
+
+Still open before a headset session: nothing here has run on a headset. The two offsets from anatomy
+(eye to head joint, grip to wrist) are estimates, and the live scene only draws through the OpenVR overlay
+addon, which is not set up on sayu; it needs an OpenXR scene.
 
 Property this round delivers: **the trained model runs causally frame by frame from Godot's live-capture
 path.** Evidence: ONNX equals the torch full-sequence prediction to 1.7e-6 m (gate 1e-4) on 5 val clips;
@@ -166,6 +174,8 @@ already exist, the sidecar answers in order), which removes the tick-skipping wi
 
 ## 5. Running it in the headset (owner steps)
 
+**Out of date:** the Windows PC is gone since 2026-11-17. Kept until the OpenXR scene on sayu replaces it.
+
 Machine: the Windows PC with SteamVR. The r4a worktree is on the shared drive as
 `S:\code\godot-vr-humanoid-pose-r4a`, and the E1 export is already at `.cache\r4a\e1.onnx` in it (re-export
 on sayu for another checkpoint). Branch `sprint/2026-10-r4a-runtime`.
@@ -189,17 +199,16 @@ uv run python -m validation.scripts.run_live_capture_recorder --estimator learne
 * Smoke test without a headset first: the same scene runs on synthetic 3-point input in a window
   (`-- --no-openvr-overlay --estimate-hz 60`); in the repo's headless check the overlay got 152
   responses in 400 frames with zero `estimate_error`.
-* Calibration: the overlay's flow (floor target, countdown, T-pose) is unchanged and does not feed the
-  model: height comes from `--learned-height-m` (the Godot side always sends 1.7), arm length and
-  shoulder width from population ratios. Per-joint bone lengths follow from the height.
+* Calibration: see section 0. The T-pose in the overlay's countdown feeds the model; shoulder width still
+  comes from a population ratio of the height.
 * What to judge (short): (1) left/right: raise the left hand, the skeleton's left arm follows (not
   swapped, not mirrored); (2) elbows bend the right way and do not flip while you rotate your wrists
-  (hand-rotation inputs use an unverified Godot-grip -> training-hand-frame mapping, see below); (3)
+  (the T-pose measures the grip-to-hand mapping; it has not been checked on a headset); (3)
   turn in place 360 degrees: the body should follow the head yaw without drifting; (4) walk a few steps and
   stop: feet should not slide away; (5) latency: wave the hand quickly and compare the mirrored hand
   with the controller. Report which of these fail and the sidecar stats line.
 
-Open input-convention risks (none verifiable without the headset): hand tracker orientation frame
+Open input-convention risks (none verifiable without the headset). Without a T-pose the fallback applies: hand tracker orientation frame
 (`learned_estimator.HAND_M`, +-90 degree yaw: grip -Z to the forearm axis; the palm-roll is a guess);
 `--learned-frame model` bypasses it. If wrists look wrong while position-driven parts are fine, the
 Round 3 `--inputs pos|posrot` ablation checkpoints remove the dependency on hand rotations and are the

@@ -372,3 +372,31 @@ he moved a foot. Nine clips and one judge. The run's description was in the chat
 
 Runtime with `r5_robo`: ONNX plus controller vs torch 2.4e-6 m worst (gate 1e-4); Godot headless at a paced 90 Hz: 540 of 540 answered, none skipped, round trip
 p50 1.6-1.8 / p99 2.4-3.0 ms, one thread.
+
+### Calibration from one T-pose (2026-12-24)
+
+Property: the model gets the same kind of input from a real headset as it had in training. Before this, Godot sent height 1.7 m
+for everyone, the headset position was used as if it were the head tracker, and the hand rotation was a guess.
+
+Two differences found by reading the training conventions: the training head tracker stays 8 cm above the head joint whatever the head
+does, while a headset swings around that joint (looking 45 degrees down moves it by about 13 cm); and a controller grip sits past the wrist.
+`live_tracker_calibration.gd::body_from_tpose` measures height, arm length and both hand mappings from one frame and refuses poses that
+are not a T-pose; `learned_estimator._raw` applies them.
+
+Effect, with devices synthesised from recorded motion (headset 9 cm in front of and 8 cm above the head joint, grip 8 cm past the wrist, arbitrary fixed grip
+axes) through the full sidecar path. `r5_robo` plus foot controller, 12 val clips (10 CMU, 2 Xsens), first 30 s, mean error in cm:
+
+| condition | CMU upper | CMU lower | CMU head | Xsens upper | Xsens lower | Xsens head |
+|---|---|---|---|---|---|---|
+| all calibrated | 7.56 | 29.47 | 4.63 | 4.03 | 20.39 | 2.24 |
+| headset point not corrected | 11.95 | 31.68 | 11.92 | 8.73 | 22.45 | 9.97 |
+| height 1.7 m, default arms | 8.49 | 30.68 | 7.19 | 6.46 | 26.67 | 6.31 |
+| both of these | 12.63 | 32.92 | 12.96 | 8.47 | 27.73 | 12.75 |
+| grip taken as the wrist | 9.62 | 29.96 | 4.52 | 7.07 | 24.51 | 2.86 |
+| floor 5 cm wrong | 7.62 | 30.28 | 4.80 | 3.86 | 22.12 | 2.01 |
+| headset offset 3 cm wrong | 7.53 | 29.30 | 6.11 | 3.48 | 20.32 | 2.15 |
+
+**Shows:** the headset point matters most (4 to 5 cm on the upper body), then the wrist offset and the height. Errors of 3 cm in the assumed
+headset offset or 5 cm in the floor cost at most 2 cm.
+**Does not show:** that the assumed offsets fit a real headset and controllers. The synthetic devices use the same offsets the correction
+assumes, so "all calibrated" is a best case, and hand rotation was exact in every row. The Xsens columns are two clips. No headset has run this.

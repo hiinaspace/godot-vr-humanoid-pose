@@ -86,6 +86,14 @@ var calibration = {
 	"avatar_scale": 1.0,
 	"bone_lengths_m": {},
 	"foot_height_m": 0.08,
+	"eye_to_head": {
+		"position": [
+			TrackerCalibration.EYE_TO_HEAD_JOINT.x,
+			TrackerCalibration.EYE_TO_HEAD_JOINT.y,
+			TrackerCalibration.EYE_TO_HEAD_JOINT.z,
+		],
+		"rotation": [0.0, 0.0, 0.0, 1.0],
+	},
 }
 var grounding = {
 	"floor_height_m": 0.0,
@@ -113,6 +121,7 @@ var _playspace_forward_indicator: Node3D
 var _status: Label3D
 var _session_message_sent = false
 var _tracker_calibration: Dictionary = {}
+var _body_status = "body not calibrated"
 var _calibration_dwell_s = 0.0
 var _capture_phase = "idle"
 var _phase_remaining_s = 0.0
@@ -954,6 +963,7 @@ func _update_countdown_capture_state(
 	var calibration_sample = sample.duplicate(true)
 	calibration_sample["hmd"] = head_tracker
 	_tracker_calibration = _tracker_calibrator.build_calibration(calibration_sample, devices)
+	_calibrate_body(sample, devices)
 	var controller_bindings = _controller_bindings_from_devices(devices, head_tracker)
 	if not controller_bindings.is_empty():
 		_tracker_calibration["controller_bindings"] = controller_bindings
@@ -985,6 +995,27 @@ func _update_countdown_capture_state(
 		"Live tracker calibration captured with roles: ",
 		_tracker_calibration.get("role_bindings", {})
 	)
+
+
+func _calibrate_body(sample: Dictionary, devices: Array) -> void:
+	var wrist_poses = 0
+	for device in devices:
+		if str(device.get("wrist_transform_source", "")).begins_with("openvr_skeleton"):
+			wrist_poses += 1
+	var body = _tracker_calibrator.body_from_tpose(
+		sample.get("hmd", {}),
+		sample.get("left_hand", {}),
+		sample.get("right_hand", {}),
+		float(grounding.get("floor_height_m", 0.0)),
+		0.0 if wrist_poses >= 2 else TrackerCalibration.GRIP_TO_WRIST_M
+	)
+	if body.has("error"):
+		_body_status = "body not calibrated: %s" % body["error"]
+	else:
+		calibration["bone_lengths_m"] = {}
+		calibration.merge(body, true)
+		_body_status = "head joint %.2f m" % float(body["human_height_m"])
+	print("Body calibration: ", _body_status)
 
 
 func _update_align_capture_state(confirm_pressed: bool, sample: Dictionary) -> void:
@@ -1261,14 +1292,14 @@ func _headlocked_prompt_text() -> String:
 		if sparseposer_calibration_enabled:
 			return "face +Z arrow\npress trigger"
 		if capture_director_enabled:
-			return "%s\nT-pose %.1f" % [_current_run().get("instruction", ""), maxf(0.0, _phase_remaining_s)]
-		return "T-pose\n%.1f" % maxf(0.0, _phase_remaining_s)
+			return "%s\nT-pose, palms down %.1f" % [_current_run().get("instruction", ""), maxf(0.0, _phase_remaining_s)]
+		return "T-pose, palms down\n%.1f" % maxf(0.0, _phase_remaining_s)
 	if _capture_phase == "align":
 		return "align skeleton\npress trigger"
 	if _capture_phase == "align_countdown":
 		return "hold alignment\n%.1f" % maxf(0.0, _phase_remaining_s)
 	if _capture_phase == "settle":
-		return "neutral stance\n%.1f" % maxf(0.0, _phase_remaining_s)
+		return "%s\nneutral stance %.1f" % [_body_status, maxf(0.0, _phase_remaining_s)]
 	if _capture_phase == "recording":
 		if capture_director_enabled:
 			return "%s\n%.1f" % [_current_run().get("instruction", ""), maxf(0.0, _phase_remaining_s)]
@@ -1569,6 +1600,8 @@ func _apply_user_args() -> void:
 			stream_port = int(args[index + 1])
 		if args[index] == "--estimate-hz" and index + 1 < args.size():
 			estimate_sample_rate_hz = float(args[index + 1])  # 0 = a request every frame
+		if args[index] == "--floor-height" and index + 1 < args.size():
+			grounding["floor_height_m"] = float(args[index + 1])
 		if args[index] == "--no-synthetic-live-input":
 			synthetic_input_without_xr = false
 		if args[index] == "--no-openvr-overlay":

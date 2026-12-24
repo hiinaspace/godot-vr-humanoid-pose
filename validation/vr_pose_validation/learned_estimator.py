@@ -64,7 +64,12 @@ def _ry(deg: float) -> np.ndarray:
 
 
 # R_model = R_sample @ M : sample local -Z (grip forward) -> model fingers axis (+X left, -X right)
+# Fallback until a T-pose has measured controller_to_wrist (live_tracker_calibration.gd).
 HAND_M = {"left": _ry(90.0), "right": _ry(-90.0)}
+IDENTITY = Transform()
+# The training head tracker is this far above the head joint in WORLD axes, whatever the head tilt
+# (conventions.TRACKER_LOCAL_OFFSET_M; its 2 cm world-z part has no fixed direction for a user).
+HEAD_TRACKER_UP = 0.08
 
 
 def _quat_to_mat(q) -> np.ndarray:
@@ -153,17 +158,29 @@ class LearnedEstimator:
         self._last_stats = now
 
     # --- sample -> raw24 -------------------------------------------------------------------
-    def _raw(self, s: TrackedPoseSample) -> np.ndarray:
+    def _raw(self, s: TrackedPoseSample, cal: AvatarCalibration, floor: float = 0.0) -> np.ndarray:
+        """Device poses -> the trackers the model was trained on: a point HEAD_TRACKER_UP straight
+        above the head joint, and the wrist joints, all relative to the floor."""
         raw = np.zeros(RT.RAW_DIM)
+        to_wrist = {"left": cal.left_controller_to_wrist, "right": cal.right_controller_to_wrist}
         for k, (side, tr) in enumerate(
             (("head", s.hmd), ("left", s.left_hand), ("right", s.right_hand))
         ):
             ps, qs = RT.TRACKERS[k]
-            raw[ps] = tr.transform.position
+            p = np.array(tr.transform.position, np.float64)
             q = np.asarray(tr.transform.rotation, np.float64)
-            if self.frame == "godot" and side != "head":
-                m = _quat_to_mat(q) @ HAND_M[side]
-                q = RT.rotmat_to_quat(m)
+            if self.frame == "godot":
+                m = _quat_to_mat(q)
+                if side == "head":
+                    if any(cal.eye_to_head.position):
+                        p += m @ np.asarray(cal.eye_to_head.position) + (0.0, HEAD_TRACKER_UP, 0.0)
+                elif to_wrist[side] != IDENTITY:  # measured in a T-pose
+                    p += m @ np.asarray(to_wrist[side].position)
+                    q = RT.rotmat_to_quat(m @ _quat_to_mat(to_wrist[side].rotation))
+                else:
+                    q = RT.rotmat_to_quat(m @ HAND_M[side])
+            p[1] -= floor
+            raw[ps] = p
             raw[qs] = q / np.linalg.norm(q)
             raw[21 + k] = 1.0 if (tr.valid and tr.confidence > 0.5) else 0.0
         return raw
@@ -172,13 +189,16 @@ class LearnedEstimator:
         self, sample: TrackedPoseSample, calibration: AvatarCalibration, grounding: GroundingContext
     ) -> HumanoidPoseFrame:
         self._calibrate(calibration)
-        res = self.rt.step(sample.timestamp_seconds, self._raw(sample), self._lengths)
+        floor = float(grounding.floor_height_m)
+        raw = self._raw(sample, calibration, floor)
+        res = self.rt.step(sample.timestamp_seconds, raw, self._lengths)
+        positions = res.positions + np.array([0.0, floor, 0.0])
         self.last_timing, self.last_contact = res.timing, res.contact
         self._log_stats(res.timing)
         quats = RT.rotmat_to_quat(res.global_rot)
         joints = {
             name: JointPose(
-                Transform(tuple(map(float, res.positions[i])), tuple(map(float, quats[i]))),  # ty:ignore[invalid-argument-type]
+                Transform(tuple(map(float, positions[i])), tuple(map(float, quats[i]))),  # ty:ignore[invalid-argument-type]
                 1.0,
                 True,
             )

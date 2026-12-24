@@ -5,6 +5,13 @@ const WORLD_UP = Vector3(0.0, 1.0, 0.0)
 const PLAYSPACE_RIGHT = Vector3(1.0, 0.0, 0.0)
 const PLAYSPACE_FORWARD = Vector3(0.0, 0.0, 1.0)
 
+# Head joint (base of the skull) seen from the headset pose, +Z forward. Anatomical estimate, +-2 cm.
+const EYE_TO_HEAD_JOINT = Vector3(0.0, -0.08, -0.09)
+# How far the palm grip pose sits beyond the wrist. Estimate; a skeletal wrist pose needs none.
+const GRIP_TO_WRIST_M = 0.08
+const SHOULDER_PER_HEIGHT = 0.35 / 1.7
+const ARM_PER_HEIGHT = 0.58 / 1.7
+
 
 func build_calibration(sample: Dictionary, devices: Array) -> Dictionary:
     var head = sample.get("hmd", {})
@@ -46,6 +53,55 @@ func build_calibration(sample: Dictionary, devices: Array) -> Dictionary:
         "role_bindings": _bindings_by_role(bindings),
         "devices": calibration_devices,
     }
+
+
+# One T-pose frame (arms out, palms down) gives standing head-joint height, arm length and the
+# controller-to-wrist transforms, whatever axes the runtime uses for its controller poses.
+# `head` is the estimator head (+Z forward). Returns {"error": text} if it is not a T-pose.
+func body_from_tpose(
+    head: Dictionary, left: Dictionary, right: Dictionary, floor_m: float, grip_to_wrist_m: float
+) -> Dictionary:
+    var head_basis = Basis(_tracker_rotation(head))
+    var joint = _tracker_position(head) + head_basis * EYE_TO_HEAD_JOINT
+    var height = joint.y - floor_m
+    var hands = {"left": _tracker_position(left), "right": _tracker_position(right)}
+    var across: Vector3 = hands["left"] - hands["right"]
+    var body_left = Vector3(across.x, 0.0, across.z)
+    var span = body_left.length()
+    if height < 0.9 or height > 2.1:
+        return {"error": "head height %.2f m, check the floor" % height}
+    if (
+        absf(across.y) > 0.25
+        or span < 0.55 * height
+        or span > 1.35 * height
+        or minf(hands["left"].y, hands["right"].y) < joint.y - 0.45
+        or maxf(hands["left"].y, hands["right"].y) > joint.y + 0.2
+    ):
+        return {"error": "not a T-pose"}
+    body_left /= span
+    var forward = body_left.cross(WORLD_UP)
+    if forward.dot(head_basis.z) <= 0.0:
+        return {"error": "left and right swapped, or looking back"}
+    var body = Basis(body_left, WORLD_UP, forward)
+    var result = {
+        "human_height_m": height,
+        "eye_to_head": {
+            "position": _vector_to_json(EYE_TO_HEAD_JOINT),
+            "rotation": _quaternion_to_json(Quaternion.IDENTITY),
+        },
+    }
+    for side in ["left", "right"]:
+        var outward = body_left if side == "left" else -body_left
+        var device = Basis(_tracker_rotation(left if side == "left" else right))
+        var to_device = device.transposed()
+        result[side + "_controller_to_wrist"] = {
+            "position": _vector_to_json(to_device * (-outward * grip_to_wrist_m)),
+            "rotation": _quaternion_to_json((to_device * body).get_rotation_quaternion()),
+        }
+    var arm = 0.5 * (span - 2.0 * grip_to_wrist_m - SHOULDER_PER_HEIGHT * height)
+    if absf(arm / (ARM_PER_HEIGHT * height) - 1.0) <= 0.2:
+        result["bone_lengths_m"] = {"arm_length": arm}
+    return result
 
 
 func _body_axes_from_tpose_devices(
