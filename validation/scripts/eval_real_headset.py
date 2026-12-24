@@ -4,7 +4,9 @@ The recordings (live capture sessions of 2026, never in git) hold headset, two c
 three body trackers. The model gets the first three, calibrated from the session's own T-pose as in
 the headset; the body trackers are the truth. Only frames standing up count. Joint positions under
 the trackers are taken from the T-pose (hips under the head joint, ankles 4 cm behind the foot
-trackers), so differences below about 5 cm mean nothing.
+trackers), so differences below about 5 cm mean nothing. Raw headset poses look along -Z, stored
+T-poses along +Z (checked: 180 degrees apart in every session). Some sessions had the controllers'
+sides swapped; ``uncross`` puts them back from where the head faces.
 """
 
 from __future__ import annotations
@@ -34,7 +36,7 @@ ROLES = ("head", "left_hand", "right_hand", "pelvis", "left_foot", "right_foot")
 EYE_TO_HEAD = np.array([0.0, -0.08, -0.09])  # as in live_tracker_calibration.gd
 GRIP_M = 0.08
 FLAT = np.array([1.0, 0.0, 1.0])
-GAP_S = 0.3  # a new clip starts after this
+GAP_S = 1.0  # the runtime starts over after this
 WARM_UP_S = 1.5
 J = C.J
 
@@ -78,6 +80,26 @@ def load(session: Path):
     return t, data, valid, pose
 
 
+def crossed(left, right, head_forward) -> bool:
+    """Is the left one on the right of where the head faces, in most frames?"""
+    to_left = np.cross([0.0, 1.0, 0.0], head_forward)
+    return bool(np.mean(np.sum((left - right) * to_left * FLAT, axis=-1) < 0) > 0.5)
+
+
+def uncross(data, pose) -> list[str]:
+    """Swap mislabelled pairs in place; the T-pose and the frames are judged separately."""
+    head = np.array([L._quat_to_mat(q) for q in data["head"][:, 3:]])
+    done = []
+    for a, b in (("left_hand", "right_hand"), ("left_foot", "right_foot")):
+        if crossed(data[a][:, :3], data[b][:, :3], -head[:, :, 2]):
+            data[a], data[b] = data[b], data[a]
+            done.append(a[5:] + " in frames")
+        if crossed(pose[a][0], pose[b][0], pose["head"][1][:, 2]):
+            pose[a], pose[b] = pose[b], pose[a]
+            done.append(a[5:] + " in T-pose")
+    return done
+
+
 def calibrate(pose):
     """The same measurement as body_from_tpose in live_tracker_calibration.gd."""
     across = (pose["left_hand"][0] - pose["right_hand"][0]) * FLAT
@@ -85,8 +107,6 @@ def calibrate(pose):
     left = across / span
     forward = np.array([-left[2], 0.0, left[0]])
     head = pose["head"][1]
-    if head[:, 2] @ forward < 0:  # sessions stored the head either way round
-        head = head @ L._ry(180.0)
     joint = pose["head"][0] + head @ EYE_TO_HEAD
     h = float(joint[1])
     body = np.stack([left, [0.0, 1.0, 0.0], forward], axis=1)
@@ -112,18 +132,22 @@ def calibrate(pose):
 
 
 def run(job) -> np.ndarray | None:
-    """[N, 5]: head-joint height (m); hips, feet error, ankles ahead of head shown, true (cm)."""
-    session, model, skeleton, post = job
+    """[N, 5]: hips, left foot, right foot error, ankles ahead of head shown, true (cm)."""
+    session, model, flag, drawn, post = job
     loaded = load(session)
     if loaded is None:
         return None
     t, data, valid, pose = loaded
+    uncross(data, pose)
     calibration, to_joint = calibrate(pose)
     est = L.LearnedEstimator(
-        model_path=model, threads=1, skeleton=skeleton, frame="godot", stats_every=0, post=post
+        model_path=model, threads=1, skeleton=flag, frame="godot", stats_every=0, post=post
     )
-    rows, last, first = [], -1e9, 0.0
+    est.skeleton = drawn  # bone template; the model input was set above
+    rows, first, last = [], 0.0, -1e9
     for k, now in enumerate(t):
+        if not valid[k]:
+            continue
         if now - last > GAP_S:
             est.reset()
             first = now
@@ -136,54 +160,62 @@ def run(job) -> np.ndarray | None:
         )
         sample = TrackedPoseSample(float(now), TrackerState("head", _tf(at, head)), left, right)
         frame = est.estimate(sample, calibration, GroundingContext())
-        if now - first < WARM_UP_S or not valid[k]:
+        joint = at + head @ EYE_TO_HEAD
+        # Standing by the calibrated height, so a seated session cannot pass as standing.
+        if now - first < WARM_UP_S or joint[1] < 0.93 * calibration.human_height_m:
             continue
         p = {j: np.array(frame.joints[j].transform.position) for j in C.JOINTS}
         true = {r: data[r][k][:3] + L._quat_to_mat(data[r][k][3:]) @ o for r, o in to_joint.items()}
-        joint = at + head @ EYE_TO_HEAD
         forward = head[:, 2] * FLAT
         forward /= np.linalg.norm(forward)
-
-        def off(a, b):
-            return 100 * float(np.linalg.norm((a - b) * FLAT))
-
-        feet = [off(p[f], true[f]) for f in ("left_foot", "right_foot")]
-        shown = 0.5 * (p["left_foot"] + p["right_foot"]) - p["head"]
-        real = 0.5 * (true["left_foot"] + true["right_foot"]) - joint
-        rows.append(
-            (joint[1], off(p["hips"], true["pelvis"]), np.mean(feet))
-            + (100 * float(shown @ forward), 100 * float(real @ forward))
-        )
-    if len(rows) < 30:
-        return None
-    out = np.array(rows)
-    return out[out[:, 0] > 0.93 * np.percentile(out[:, 0], 95)]  # standing
+        errors = [
+            float(np.linalg.norm((p[a] - true[b]) * FLAT))
+            for a, b in (("hips", "pelvis"), ("left_foot",) * 2, ("right_foot",) * 2)
+        ]
+        ahead = [
+            float((0.5 * (x["left_foot"] + x["right_foot"]) - joint) @ forward) for x in (p, true)
+        ]
+        rows.append(errors + ahead)
+    return 100 * np.array(rows) if len(rows) >= 30 else None
 
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--sessions", type=Path, default=ROOT)
-    ap.add_argument("--model", action="append", help="ONNX export, repeatable (default: live)")
-    ap.add_argument("--skeleton", action="append", choices=("cmu", "xsens"))
-    ap.add_argument("--no-post", action="store_true", help="also score without the foot controller")
+    ap.add_argument("--model", help="ONNX export (default: live)")
+    ap.add_argument("--no-post", action="store_true", help="without the foot controller")
     ap.add_argument("--workers", type=int, default=6)
     a = ap.parse_args()
-    sessions = sorted(p for p in a.sessions.glob("session=*") if load(p) is not None)
-    print(f"{len(sessions)} sessions with a T-pose and body trackers")
-    print("model | skeleton | controller | frames | hips cm | feet cm | ankles ahead: shown, true")
+    sessions = []
+    for path in sorted(a.sessions.glob("session=*")):
+        loaded = load(path)
+        if loaded is None:
+            continue
+        sessions.append(path)
+        t, data, _, pose = loaded
+        swapped = ", ".join(uncross(data, pose))
+        print(f"{path.name[-15:]}: {len(t)} frames, {1 / np.median(np.diff(t)):.0f} Hz", swapped)
+    print("flag | drawn bones | frames | hips cm | feet cm | ankles ahead: shown, true")
+    by: dict = {}
     # Not fork: polars threads would leave locks held in the children.
     with ProcessPoolExecutor(a.workers, mp_context=get_context("spawn")) as pool:
-        for model in a.model or [None]:
-            for skeleton in a.skeleton or ["cmu", "xsens"]:
-                for post in [True, False] if a.no_post else [True]:
-                    jobs = [(s, model, skeleton, post) for s in sessions]
-                    r = np.concatenate([x for x in pool.map(run, jobs) if x is not None])
-                    name = Path(model).stem if model else "live"
-                    print(
-                        f"{name} | {skeleton} | {post} | {len(r)} | {r[:, 1].mean():.1f} | "
-                        f"{r[:, 2].mean():.1f} | {r[:, 3].mean():.1f}, {r[:, 4].mean():.1f}",
-                        flush=True,
-                    )
+        for flag in ("cmu", "xsens"):
+            for drawn in ("cmu", "xsens"):
+                jobs = [(s, a.model, flag, drawn, not a.no_post) for s in sessions]
+                got = by[flag, drawn] = [x for x in pool.map(run, jobs) if x is not None]
+                r = np.concatenate(got)
+                print(
+                    f"{flag} | {drawn} | {len(r)} | {r[:, 0].mean():.1f} | "
+                    f"{r[:, 1:3].mean():.1f} | {r[:, 3].mean():.1f}, {r[:, 4].mean():.1f}",
+                    flush=True,
+                )
+    for drawn in ("cmu", "xsens"):
+        feet = [np.array([x[:, 1:3].mean() for x in by[f, drawn]]) for f in ("xsens", "cmu")]
+        d = feet[0] - feet[1]
+        print(
+            f"feet, xsens flag minus cmu flag, {drawn} bones: median {np.median(d):.1f} cm, "
+            f"lowest {d.min():.1f}; cmu better in {(d > 0).sum()} of {len(d)} sessions"
+        )
 
 
 if __name__ == "__main__":

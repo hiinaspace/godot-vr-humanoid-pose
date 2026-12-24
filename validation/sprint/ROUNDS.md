@@ -415,14 +415,19 @@ Found by looking at the mirror test's pictures: on `cmu/56/56_02` the body leane
 The model has an input saying which dataset's skeleton the trackers come from, and the live path always said "xsens". A real headset is neither.
 
 Settled with real headset recordings that also carry pelvis and foot trackers (`validation/scripts/eval_real_headset.py`: 25 sessions of May 2026, one
-person, mostly 10 to 160 s; calibrated from each session's own T-pose; standing frames only; `r5_robo` plus foot controller). Mean horizontal error, cm:
+person, about 10 to 50 s each at 29 Hz; calibrated from each session's own T-pose; standing frames only; `r5_robo` plus foot controller). The flag also
+picks which skeleton's proportions are drawn, so both were varied. Mean horizontal error, cm:
 
-| flag | hips | feet | ankles ahead of head: shown | recorded |
-|---|---|---|---|---|
-| xsens (old default) | 12.6 | 36.4 | 22.0 | -0.7 |
-| **cmu (new default)** | **8.7** | **18.1** | 1.0 | -0.7 |
+| flag to the model | drawn proportions | hips | feet | ankles ahead of head: shown | recorded |
+|---|---|---|---|---|---|
+| **cmu (new default)** | **cmu** | **6.0** | **14.1** | 1.4 | -2.2 |
+| cmu | xsens | 6.0 | 14.4 | -0.7 | -2.2 |
+| xsens | cmu | 11.1 | 34.8 | 25.5 | -2.2 |
+| xsens (old default) | xsens | 11.1 | 32.5 | 22.8 | -2.2 |
 
-Two July sessions, not used for the choice, agree: feet 34.9 -> 18.0 and 38.5 -> 12.7.
+The flag does it, not the proportions. It is better in 25 of 25 sessions, by a median of 24 cm at the feet.
+Commit 6a06187 had 18.1 and 36.4 cm here: the foot trackers' sides were swapped in six sessions and the stored T-pose's hands in four of them. A review by a
+different model (astra) asked for that check. The script now finds and undoes swaps from where the head faces.
 
 **What the switch costs on the floor.** RoboMoCap clips were trained with the xsens flag. On p03+p05, D08-D11: lower-body error 10.6 -> 12.2 cm (bar 18.6),
 false swings while rising 13.3 -> 7.2 per minute, `follow` 0.22 -> 0.24. Rising from the front stays bad either way (32 cm).
@@ -431,11 +436,15 @@ false swings while rising 13.3 -> 7.2 per minute, `follow` 0.22 -> 0.24. Rising 
 6.4). Tried and dropped: shortening the drawn arms so a T-pose is exactly straight. It looked better in one picture, but over 24 clips the elbow error did
 not improve (+0.18 +- 0.20 cm) and the arms came out straighter than the real ones.
 
-**Mirror scene, end to end without a headset:** 29 of 29 checks pass on two CMU clips and one Xsens clip at 90 Hz (round trip p50 2.1, p99 up to 5.5 ms). The new balance check
-fails with the old flag, as it should.
+**Mirror scene, end to end without a headset:** 36 of 36 checks pass on `56_02` and `S09_A05` at 90 Hz (round trip p50 2.1 to 2.8, p99 up to 5.5 ms); `19_10` passed the
+29 checks that existed before the review and was not rerun. The balance check fails with the old flag, as it should. After the review the mirror also hides the
+body when a controller or the headset is lost, stops asking the model while the headset is off, moves itself after recentering, waits for real head tracking
+before placing itself, and keeps the shoes on the floor. Headset-off and recentering were tested by raising the signals, not by a runtime doing it.
 
-**Shows:** for one real person on real devices, standing, the old flag put the feet 36 cm off and the new one 18.
+**Shows:** for one real person on real devices, standing or walking upright, the old flag put the feet 33 cm off and the new one 14.
 **Does not show:** other people; sitting or lying on real devices (no usable session has both a T-pose and floor poses); hands and elbows (no trackers there); or how
 it feels in a mirror. The true joints under the trackers are estimated from the T-pose, so differences under about 5 cm mean nothing. Xsens-like
 input now gets the wrong flag: `xsens_val` upper error 4.6 -> 7.3 cm.
+Open from the review: an answer that misses its frame is drawn with the newer hand rotation, and the 7 ms wait is over half a 90 Hz frame (5 of 1994 answers
+were late).
 **Next training idea:** drop the flag, or hide it at random, so the model cannot depend on something a headset cannot know.

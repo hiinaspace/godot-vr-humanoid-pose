@@ -194,4 +194,34 @@ def run(s):
         fps=s.state.one("fps"),
     )
     s.check("no estimate errors", after["frames"]["errors"] == 0, frames=after["frames"])
+    soles = [100 * r[f"{side}_sole_m"] for r in ok for side in ("left", "right")]
+    s.check("shoes do not sink into the floor", pct(soles, 0.01) > -1.0, p1_cm=pct(soles, 0.01))
+
+    # 5. What a real session does: a controller drops out, the headset comes off, recentering.
+    def shown():
+        return bool(s.state.one("report")["joints"])
+
+    hand = s.body.hand(0)
+    hand.bools["active"] = False
+    pose(frames[-1])
+    gone = s.wait_for(lambda: not shown(), 3)
+    s.check("a lost controller hides the body", gone, status=s.state.one("report")["status"])
+    hand.bools["active"] = True
+    pose(frames[-1])
+    s.check("the body returns with the controller", s.wait_for(shown, 3))
+    s.state.call("worn", False)
+    s.check("headset off hides the body", s.wait_for(lambda: not shown(), 3))
+    idle = s.state.one("report")["frames"]["sent"]
+    s.body.hold(0.5)
+    sent = s.state.one("report")["frames"]["sent"] - idle
+    s.check("headset off asks the model nothing", sent == 0, sent=sent)
+    s.state.call("worn", True)
+    s.check("headset on brings it back", s.wait_for(shown, 3))
+    height = s.state.one("report")["height"]
+    s.state.call("recenter")
+    back = s.wait_for(shown, 3)
+    r = s.state.one("report")
+    gap = math.dist(r["room"]["origin"][::2], r["head"]["origin"][::2])
+    kept = r["height"] == height
+    s.check("recentering moves the mirror", back and kept and abs(gap - 1.4) < 0.05, gap_m=gap)
     s.state.request("capture", tag="end", expect={"world": True})

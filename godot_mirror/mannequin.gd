@@ -9,6 +9,7 @@ const SHOES = Color(0.75, 0.25, 0.18)
 const THIGH_FROM_HIPS = Vector3(0.09, -0.04, 0.0)
 const ANKLE_FLAT_M = 0.12  # below this the sole is flat, above ANKLE_FREE_M it follows the shin
 const ANKLE_FREE_M = 0.25
+const SOLE_BELOW_ANKLE_M = 0.08
 
 var floor_m = 0.0
 var _parts = {}
@@ -73,7 +74,10 @@ func set_pose(joints: Dictionary, hands: Dictionary) -> void:
 		_blob(p + "knee_ball", knee, Basis.IDENTITY, Vector3.ONE * 0.056)
 		_segment(p + "shin", knee, foot.origin)
 		var sole = _sole(foot, knee)
-		_blob(p + "shoe", foot.origin + sole * Vector3(0.0, -0.045, 0.055), sole, Vector3(0.085, 0.07, 0.25))
+		# A real ankle stands 6 to 10 cm up. Keep the sole on the floor instead of sinking in.
+		var sunk = maxf(0.0, SOLE_BELOW_ANKLE_M - (foot.origin.y - floor_m))
+		var shoe = foot.origin + sole * Vector3(0.0, 0.035 - SOLE_BELOW_ANKLE_M, 0.055) + Vector3.UP * sunk
+		_blob(p + "shoe", shoe, sole, Vector3(0.085, 0.07, 0.25))
 
 
 # The model has no toes: the foot joint carries the shin's rotation. Flat near the floor.

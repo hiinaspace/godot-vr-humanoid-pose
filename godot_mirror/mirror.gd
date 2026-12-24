@@ -13,6 +13,7 @@ const MIRROR_DISTANCE_M = 1.4
 const MIRROR_SIZE = Vector2(1.6, 2.1)
 const CONTROLLER_ON_FLOOR_M = 0.03  # grip point of a controller lying on the floor
 const ANSWER_TIMEOUT_S = 0.5
+const LOST_HIDE_S = 0.4  # a short dropout keeps the last pose, a longer one hides the body
 const SAME_FRAME_WAIT_US = 7000  # the model answers in 2-5 ms; waiting keeps the hands on the controllers
 
 var floor_m = 0.0
@@ -40,6 +41,9 @@ var _request = 0
 var _waiting = -1
 var _sent_at_s = 0.0
 var _was_pressed = {}
+var _worn = true
+var _shown = true  # the headset is displaying this app
+var _lost_s = 0.0
 
 
 func _ready() -> void:
@@ -54,6 +58,14 @@ func _ready() -> void:
 		push_error("OpenXR did not start. Is the headset connected?")
 		get_tree().quit(1)
 		return
+	_xr.pose_recentered.connect(_on_recentered)
+	_xr.session_synchronized.connect(func(): _shown = false)
+	_xr.session_visible.connect(func(): _shown = true)
+	_xr.session_focussed.connect(func(): _shown = true)
+	_xr.user_presence_changed.connect(func(present): _worn = present)
+	# The headset service went away: end, so tools/mirror.sh stops the pose model too.
+	_xr.session_loss_pending.connect(func(): get_tree().quit())
+	_xr.instance_exiting.connect(func(): get_tree().quit())
 	get_viewport().use_xr = true
 	DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
 	Engine.max_fps = 0
@@ -159,7 +171,13 @@ func _process(delta: float) -> void:
 		return
 	_read_answers()
 	if not _devices_ready():
+		_lost_s += delta
+		_hold_s = 0.0
+		if _lost_s > LOST_HIDE_S and not joints.is_empty():
+			joints = {}
+			_draw()
 		return
+	_lost_s = 0.0
 	if not _placed:
 		place_room()
 	_buttons()
@@ -172,8 +190,7 @@ func _process(delta: float) -> void:
 
 
 func _devices_ready() -> bool:
-	var head = XRServer.get_tracker("head") as XRPositionalTracker
-	if head == null or _camera.position.length() < 0.3:
+	if not (_worn and _shown and _head_tracked()):
 		return false
 	if not (_hands["left"].get_has_tracking_data() and _hands["right"].get_has_tracking_data()):
 		_say("turn on both controllers")
@@ -181,6 +198,27 @@ func _devices_ready() -> bool:
 			place_room()
 		return false
 	return true
+
+
+# Before tracking starts Godot reports a made-up head pose 1.5 m up; only the confidence tells.
+func _head_tracked() -> bool:
+	var head = XRServer.get_tracker("head") as XRPositionalTracker
+	var pose = head.get_pose("default") if head else null
+	return pose != null and pose.has_tracking_data and pose.tracking_confidence != XRPose.XR_TRACKING_CONFIDENCE_NONE
+
+
+# The person's measurements stay; everything placed in the old coordinates is stale.
+func _on_recentered() -> void:
+	joints = {}
+	_waiting = -1
+	_placed = false
+	_client.send_message(_reset_message())
+
+
+func _reset_message() -> Dictionary:
+	return {
+		"format": StreamClient.CAPTURE_FORMAT, "type": "reset_estimator", "session_id": _session_id, "request_id": -1,
+	}
 
 
 # The mirror goes in front of wherever the person is looking.
@@ -273,9 +311,7 @@ func _wait_for_tpose(sample: Dictionary, delta: float) -> void:
 	body = found
 	_hold_s = 0.0
 	_waiting = -1
-	_client.send_message({
-		"format": StreamClient.CAPTURE_FORMAT, "type": "reset_estimator", "session_id": _session_id, "request_id": -1,
-	})
+	_client.send_message(_reset_message())
 	print("Body calibration: ", JSON.stringify(body))
 
 
@@ -376,6 +412,10 @@ func report() -> Dictionary:
 	for joint in joints:
 		out["joints"][joint] = joints[joint].origin
 	if not joints.is_empty():
+		for side in ["left", "right"]:  # how far the shoe reaches below the floor
+			var shoe = _room.global_transform.affine_inverse() * _bodies[0].get_node(side + "_shoe").global_transform
+			var b = shoe.basis
+			out[side + "_sole_m"] = shoe.origin.y - 0.5 * (absf(b.x.y) + absf(b.y.y) + absf(b.z.y))
 		for part in ["left_palm", "right_palm", "skull", "left_shoe"]:
 			out["mirrored"][part] = _bodies[1].get_node(part).global_position
 			if _bodies[0].has_node(part):

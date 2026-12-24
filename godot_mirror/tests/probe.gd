@@ -26,6 +26,8 @@ func _ready() -> void:
 	_probe.probe("round_trip_ms", func(): return _mirror.round_trip_ms)
 	_probe.probe("fps", func(): return Engine.get_frames_per_second())
 	_probe.action("snapshot", _snapshot)
+	_probe.action("recenter", func(): _mirror._xr.pose_recentered.emit())
+	_probe.action("worn", func(on): _mirror._xr.user_presence_changed.emit(on))
 	_probe.action("quit", _quit)
 	_probe.boot_check.call_deferred()
 
