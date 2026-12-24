@@ -310,3 +310,41 @@ saying why; the skeleton is 99.96 % valid, so they are used for validation, neve
 
 Otherwise keep `r3_stream_full`.
 **Stop:** 75 minutes, or as soon as S starts VR. Only at night, after S is done with VR. One run, no sweep.
+
+### Result of `r5_robo` (2026-12-24): passes the written bar, but its feet move too little
+
+Started 00:01 after S ended VR at 23:51 (planned 22:10), all 10,000 steps in 32 minutes; `best.pt` is step 9000. Scored on the CPU with the same foot controller for both models.
+
+| validation, with the controller | old | new | bar |
+|---|---|---|---|
+| p03+p05, D08-D11: false swings/min while rising | 57.9 | **12.1** | <= 29 |
+| p03+p05, D08-D11: lower-body error, cm | 23.2 | **10.4** | <= 18.6 |
+| cmu_val: upper / lower error, cm; walk swings/min | 6.55 / 26.20; 3.05 | 6.07 / 24.32; 2.79 | +0.3 / +0.5; +0.5 |
+| xsens_val: upper / lower error, cm; walk swings/min | 5.43 / 17.18; 0.00 | 4.96 / 16.97; 0.00 | same |
+
+Test, scored once after the pass: rising 36.7 -> 8.9 swings/min, lower error 29.6 -> 17.2 cm. This is **one person** (p08; sitting, back, front): p01 only
+has a standing take, so there is no kneeling test.
+
+**The bar had a hole, found by an outside check (astra) and confirmed here.** False swings score zero for a foot that never moves. When the real foot travels
+over 15 cm in half a second while rising, the shown foot (with the controller) travels over 7.5 cm this often:
+
+| | p03 (val) | p05 (val) | p08 (test) |
+|---|---|---|---|
+| old model | 53 % | 56 % | 65 % |
+| new model | **33 %** | **40 %** | **35 %** |
+
+So the new model holds a pose closer to the real one but often keeps its feet still through real steps. On p08's rises astra matched 20 of 35 real steps with
+the old model and none with the new one. Walking keeps its steps (step F1 on cmu_val 0.54 -> 0.53, xsens_val 0.46 -> 0.46).
+Future bars need this share next to false swings.
+`75_19`, one of the clips behind S's "awkward large swings": 122 -> 9 swings/min over the whole clip.
+
+What did not get better:
+
+* **Rising from lying on the front (D11, val):** still 71 swings/min (was 82), and lower error while rising is 30 cm.
+* **Getting up in the older CMU clips as a whole:** 5.6 -> 6.0 swings/min, although lower error fell from 44.9 to 40.6 cm (astra: that slice includes swimming).
+* xsens_val over all activities: 0.8 -> 1.3 swings/min (not part of the bar).
+* The controller adds swings on these takes, as it did before (rising: raw 8.4, controller 12.1; old model 47.6 and 57.9).
+
+**Limits:** RoboMoCap train and test share one capture setup and script, so part of the gain may be that setup (skeleton proportions, routine) and not floor motion
+in general. The mix and the data changed together. Two validation people and one test person.
+"Upper" is the mean over `conventions.UPPER_IDX` on the cached output. Old checkpoint `r3_stream_full` is kept; S's blinded look decides which one ships.
