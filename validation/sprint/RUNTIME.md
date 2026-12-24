@@ -172,50 +172,27 @@ the renderer hold/extrapolate (hands are IK-pinned anyway); (2) keep up to 2 req
 already exist, the sidecar answers in order), which removes the tick-skipping without a protocol change;
 (3) a streaming-friendly retrain (section 8) or int8 (section 7) to cut compute 3-20x.
 
-## 5. Running it in the headset (owner steps)
+## 5. Running it in the headset
 
-**Out of date:** the Windows PC is gone since 2026-11-17. Kept until the OpenXR scene on sayu replaces it.
+Machine: sayu, with the headset connected through WiVRn. `.cache/runtime/live.onnx` is the exported model.
 
-Machine: the Windows PC with SteamVR. The r4a worktree is on the shared drive as
-`S:\code\godot-vr-humanoid-pose-r4a`, and the E1 export is already at `.cache\r4a\e1.onnx` in it (re-export
-on sayu for another checkpoint). Branch `sprint/2026-10-r4a-runtime`.
-
-```powershell
-cd S:\code\godot-vr-humanoid-pose-r4a
-uv sync --group runtime                       # onnxruntime + onnx; no torch needed at runtime
-# once: the untracked OpenVR overlay addon (see godot/README.md)
-New-Item -ItemType Junction -Path godot\addons\godot-openvr-overlay -Target S:\code\godot-openvr-overlay\project\addons\godot-openvr-overlay
-# terminal 1: sidecar (the model sees your standing head-joint height: eye height minus ~10 cm)
-uv run python -m validation.scripts.run_live_capture_recorder --estimator learned --learned-model .cache\r4a\e1.onnx --learned-threads 2 --learned-height-m 1.70 --no-learned-post --no-raw-log
-# terminal 2: the overlay scene (res://scenes/live_overlay_debug.tscn is the main scene)
-& 'S:\lib\godot\bin\godot.windows.editor.x86_64.console.exe' --path godot --scene res://scenes/live_overlay_debug.tscn -- --estimate-hz 60
+```bash
+tools/mirror.sh
 ```
 
-* `--estimate-hz 60` is the model's native rate (stop-and-wait stays inside the 16.7 ms budget with 2
-  threads); `--estimate-hz 0` sends a request on every rendered frame and lets the round trip set the
-  rate; `90` is the headset rate but see the ledger: fp32 compute does not fit 11 ms.
-* The sidecar prints `[learned] 300 frames @ N Hz | compute p50 .. p99 .. ms` every 300 requests. Please
-  paste that line with the verdict.
-* Smoke test without a headset first: the same scene runs on synthetic 3-point input in a window
-  (`-- --no-openvr-overlay --estimate-hz 60`); in the repo's headless check the overlay got 152
-  responses in 400 frames with zero `estimate_error`.
-* Calibration: see section 0. The T-pose in the overlay's countdown feeds the model; shoulder width still
-  comes from a population ratio of the height.
-* What to judge (short): (1) left/right: raise the left hand, the skeleton's left arm follows (not
-  swapped, not mirrored); (2) elbows bend the right way and do not flip while you rotate your wrists
-  (the T-pose measures the grip-to-hand mapping; it has not been checked on a headset); (3)
-  turn in place 360 degrees: the body should follow the head yaw without drifting; (4) walk a few steps and
-  stop: feet should not slide away; (5) latency: wave the hand quickly and compare the mirrored hand
-  with the controller. Report which of these fail and the sidecar stats line.
+It starts the pose model and `godot_mirror/` (OpenXR), and stops both when the window closes. A mirror appears 1.4 m in front of
+you. Stand straight, look ahead, arms out to the sides, palms down, and hold still for 1.5 s: that measures height, arm length and
+how you hold the controllers. **A/X** measures again and moves the mirror in front of you. **B/Y** with a controller lying on the
+floor sets the floor level.
 
-Open input-convention risks (none verifiable without the headset). Without a T-pose the fallback applies: hand tracker orientation frame
-(`learned_estimator.HAND_M`, +-90 degree yaw: grip -Z to the forearm axis; the palm-roll is a guess);
-`--learned-frame model` bypasses it. If wrists look wrong while position-driven parts are fine, the
-Round 3 `--inputs pos|posrot` ablation checkpoints remove the dependency on hand rotations and are the
-better runtime candidates. The estimator emits the 14 canonical joints with their world rotations in the
-rest.py canonical rest pose (not avatar bones; a retarget step is Round 5), plus `neck` for the debug
-overlay. Foot contact (if the checkpoint has the head) is exposed as `LearnedEstimator.last_contact`
-but not yet sent over the protocol, and no foot lock / One-Euro filter is applied.
+The session is recorded under `.cache/mirror-sessions/` (tracker poses, never in git). `VRHP_LEARNED_SKELETON=xsens` brings back the
+old skeleton input, `VRHP_LEARNED_MODEL` picks another export.
+
+Without a headset: `sayu-run --small -- godot_mirror/tests/run.sh cmu/56/56_02 0 25` puts a recorded person in front of the mirror
+through a real OpenXR session (private Monado, 90 Hz; needs `~/code/xrprobe`) and checks measuring, hands, reflection, knees, balance
+and speed. Against real headset recordings: `python -m validation.scripts.eval_real_headset`.
+
+The older OpenVR overlay (`godot/scenes/live_overlay_debug.tscn`) still measures the same T-pose, but nothing here runs it any more.
 
 ## 6. Protocol findings (stop-and-wait)
 

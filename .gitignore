@@ -14,6 +14,10 @@ godot/openxr_action_map.tres
 godot/**/*.uid
 godot/**/*.import
 godot/addons/godot-openvr-overlay/
+godot_mirror/**/*.import
+godot_mirror/**/*.uid
+godot_mirror/.godot/
+godot_mirror/addons/xrprobe
 
 # Generated validation artifacts.
 validation/cmu_manifest.json

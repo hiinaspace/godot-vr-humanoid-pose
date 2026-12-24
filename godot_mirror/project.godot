@@ -1,0 +1,27 @@
+; Headset mirror for the learned body (OpenXR: WiVRn or Monado). Started by tools/mirror.sh.
+config_version=5
+
+[application]
+
+config/name="Pose Mirror"
+run/main_scene="res://mirror.tscn"
+config/features=PackedStringArray("4.7")
+
+[display]
+
+window/size/viewport_width=960
+window/size/viewport_height=720
+
+[rendering]
+
+renderer/rendering_method="mobile"
+anti_aliasing/quality/msaa_3d=2
+
+[xr]
+
+openxr/enabled=true
+openxr/default_action_map="res://openxr_action_map.tres"
+; Stage: y = 0 is the floor the headset knows.
+openxr/reference_space=1
+openxr/startup_alert=false
+shaders/enabled=true

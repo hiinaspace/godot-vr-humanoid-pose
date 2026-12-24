@@ -44,7 +44,8 @@ SHOULDER_PER_HEIGHT = 0.35 / 1.7
 CONFIG: dict = dict(
     model_path=os.environ.get("VRHP_LEARNED_MODEL", ".cache/runtime/live.onnx"),
     threads=int(os.environ.get("VRHP_LEARNED_THREADS", "1")),
-    skeleton=os.environ.get("VRHP_LEARNED_SKELETON", "xsens"),
+    # A model input. Real headsets behave like "cmu": eval_real_headset.py, ROUNDS.md 2026-12-24.
+    skeleton=os.environ.get("VRHP_LEARNED_SKELETON", "cmu"),
     frame=os.environ.get("VRHP_LEARNED_FRAME", "godot"),
     height_m=float(os.environ["VRHP_LEARNED_HEIGHT_M"])
     if "VRHP_LEARNED_HEIGHT_M" in os.environ
@@ -132,6 +133,10 @@ class LearnedEstimator:
 
         off = C.template_offsets("cmu" if self.skeleton == "cmu" else "xsens", h, arm)
         lengths = np.linalg.norm(off, axis=-1)
+        # Template bones are fractions of the head-joint height but add up to more (CMU: 3 %),
+        # which pushed the ankles into the floor. The arms are measured, so they stay.
+        fit = C.HEIGHT_FROM_CHAIN["cmu" if self.skeleton == "cmu" else "xsens"]
+        lengths *= [1.0 if n in C.ARM_JOINTS else fit for n in self.rt.joints]
         for i, name in enumerate(self.rt.joints):
             if name in bl:
                 lengths[i] = float(bl[name])

@@ -388,16 +388,17 @@ axes) through the full sidecar path. `r5_robo` plus foot controller, 12 val clip
 
 | condition | CMU upper | CMU lower | CMU head | Xsens upper | Xsens lower | Xsens head |
 |---|---|---|---|---|---|---|
-| all calibrated | 7.56 | 29.47 | 4.63 | 4.03 | 20.39 | 2.24 |
-| headset point not corrected | 11.95 | 31.68 | 11.92 | 8.73 | 22.45 | 9.97 |
-| height 1.7 m, default arms | 8.49 | 30.68 | 7.19 | 6.46 | 26.67 | 6.31 |
-| both of these | 12.63 | 32.92 | 12.96 | 8.47 | 27.73 | 12.75 |
-| grip taken as the wrist | 9.62 | 29.96 | 4.52 | 7.07 | 24.51 | 2.86 |
-| floor 5 cm wrong | 7.62 | 30.28 | 4.80 | 3.86 | 22.12 | 2.01 |
-| headset offset 3 cm wrong | 7.53 | 29.30 | 6.11 | 3.48 | 20.32 | 2.15 |
+| all calibrated | 7.48 | 28.87 | 4.47 | 4.41 | 21.16 | 2.82 |
+| headset point not corrected | 12.03 | 31.44 | 11.83 | 9.30 | 23.30 | 10.13 |
+| height 1.7 m, default arms | 8.36 | 30.18 | 6.96 | 6.12 | 21.95 | 6.37 |
+| both of these | 12.66 | 32.59 | 12.78 | 8.79 | 23.39 | 12.68 |
+| grip taken as the wrist | 9.61 | 29.42 | 4.47 | 7.33 | 22.95 | 3.63 |
+| floor 5 cm wrong | 7.57 | 29.12 | 4.72 | 4.09 | 20.26 | 2.36 |
+| headset offset 3 cm wrong | 7.44 | 29.03 | 5.99 | 3.77 | 20.62 | 2.53 |
 
 **Shows:** the headset point matters most (4 to 5 cm on the upper body), then the wrist offset and the height. Errors of 3 cm in the assumed
 headset offset or 5 cm in the floor cost at most 2 cm.
+(The first version of this table, in commits fb8bb54 and 1a63c18, had put the floor at ankle height, 4 to 8 cm too high. These are the corrected numbers.)
 **Does not show:** that the assumed offsets fit a real headset and controllers. The synthetic devices use the same offsets the correction
 assumes, so "all calibrated" is a best case, and hand rotation was exact in every row. The Xsens columns are two clips. No headset has run this.
 
@@ -407,3 +408,34 @@ a refused T-pose still started the recording (it now says why and starts over).
 Left as is: training also puts the head tracker 2 cm along world +Z, which has no fixed direction for a user. Adding it changes the errors above by
 0.5 cm or less, in both directions. Open: arms held 15 degrees low during the T-pose are accepted and move the elbows by up to 6 cm; a controller that switches
 between grip and skeletal wrist after the T-pose needs a new one.
+
+### Which skeleton flag a real headset needs (2026-12-24)
+
+Found by looking at the mirror test's pictures: on `cmu/56/56_02` the body leaned back with its feet 28.5 cm ahead of its hips (recorded: 6.2).
+The model has an input saying which dataset's skeleton the trackers come from, and the live path always said "xsens". A real headset is neither.
+
+Settled with real headset recordings that also carry pelvis and foot trackers (`validation/scripts/eval_real_headset.py`: 25 sessions of May 2026, one
+person, mostly 10 to 160 s; calibrated from each session's own T-pose; standing frames only; `r5_robo` plus foot controller). Mean horizontal error, cm:
+
+| flag | hips | feet | ankles ahead of head: shown | recorded |
+|---|---|---|---|---|
+| xsens (old default) | 12.6 | 36.4 | 22.0 | -0.7 |
+| **cmu (new default)** | **8.7** | **18.1** | 1.0 | -0.7 |
+
+Two July sessions, not used for the choice, agree: feet 34.9 -> 18.0 and 38.5 -> 12.7.
+
+**What the switch costs on the floor.** RoboMoCap clips were trained with the xsens flag. On p03+p05, D08-D11: lower-body error 10.6 -> 12.2 cm (bar 18.6),
+false swings while rising 13.3 -> 7.2 per minute, `follow` 0.22 -> 0.24. Rising from the front stays bad either way (32 cm).
+
+**Also changed:** the drawn bones added up to 3 % more than the measured height, which pushed the ankles down to 3.5 cm above the floor; now 6.5 (recordings:
+6.4). Tried and dropped: shortening the drawn arms so a T-pose is exactly straight. It looked better in one picture, but over 24 clips the elbow error did
+not improve (+0.18 +- 0.20 cm) and the arms came out straighter than the real ones.
+
+**Mirror scene, end to end without a headset:** 29 of 29 checks pass on two CMU clips and one Xsens clip at 90 Hz (round trip p50 2.1, p99 up to 5.5 ms). The new balance check
+fails with the old flag, as it should.
+
+**Shows:** for one real person on real devices, standing, the old flag put the feet 36 cm off and the new one 18.
+**Does not show:** other people; sitting or lying on real devices (no usable session has both a T-pose and floor poses); hands and elbows (no trackers there); or how
+it feels in a mirror. The true joints under the trackers are estimated from the T-pose, so differences under about 5 cm mean nothing. Xsens-like
+input now gets the wrong flag: `xsens_val` upper error 4.6 -> 7.3 cm.
+**Next training idea:** drop the flag, or hide it at random, so the model cannot depend on something a headset cannot know.

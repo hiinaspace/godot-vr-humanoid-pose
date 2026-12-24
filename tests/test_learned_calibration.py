@@ -1,5 +1,7 @@
 """Device poses -> model trackers: eye point, controller grips, floor (learned_estimator._raw)."""
 
+from typing import cast
+
 import numpy as np
 
 from validation.vr_pose_validation import learned_estimator as L
@@ -67,3 +69,27 @@ def test_model_frame_is_passed_through():
     cal = AvatarCalibration(eye_to_head=_tr((0, -0.08, -0.09), (0, 0, 0, 1)))
     raw = est._raw(TrackedPoseSample(0.0, *s), cal)
     np.testing.assert_allclose(raw[L.RT.TRACKERS[0][0]], (0, 1, 0))
+
+
+def test_drawn_body_fits_the_measured_person():
+    """The drawn arms are as long as measured, and standing straight reaches the floor."""
+    from validation.sprint import conventions as C
+
+    est = object.__new__(L.LearnedEstimator)
+    est.height_override, est._cal_key, est.skeleton = None, None, "cmu"
+
+    class Runtime:
+        joints = C.JOINTS
+
+        def set_calibration(self, _):
+            pass
+
+    est.rt = cast(L.RT.LearnedRuntime, Runtime())
+    h, arm = 1.6, 0.55
+    est._calibrate(AvatarCalibration(human_height_m=h, bone_lengths_m={"arm_length": arm}))
+    b = dict(zip(C.JOINTS, est._lengths, strict=True))
+    arms = [b[s + "_elbow"] + b[s + "_hand"] for s in ("left", "right")]
+    np.testing.assert_allclose(np.mean(arms), arm, atol=1e-6)  # the template is 1 cm uneven
+    chain = b["spine"] + b["chest"] + b["head"] + b["left_knee"] + b["left_foot"]
+    ankle = 0.064  # standing ankle height in the CMU recordings
+    np.testing.assert_allclose(chain + ankle, h, atol=0.03)
