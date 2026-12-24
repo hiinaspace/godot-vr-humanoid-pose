@@ -3,13 +3,15 @@
 ## 0. Update 2026-12-23: streaming model and foot controller (read first)
 
 Sections 1-4 and 6-8 below describe the *window* export of October. The checkpoint that won the blind
-A/B (`r3_stream_full`) is a streaming model, and the runtime now runs that one.
+A/B (`r3_stream_full`) is a streaming model. Since 2026-12-24 the runtime runs its floor-motion finetune `r5_robo`,
+which S preferred in a blind look at getting up and floor sitting. Default model path: `.cache/runtime/live.onnx`
+(not in git; export it with the first command below). `r3_stream_full` stays available as the fallback.
 
 * `export_onnx.py` detects a streaming checkpoint and writes a one-tick graph with explicit LSTM state
   (meta `streaming`, `state_shape`). `runtime.LearnedRuntime` steps it on a 60 Hz clock whatever the
   headset rate is, interpolates between ticks, and moves the body by the head motion since the tick.
-* `--learned-post` (or `VRHP_LEARNED_POST=1`) turns on the hand correction and the foot controller
-  `feet.py`. It is **off by default**: S has not judged it yet. The October foot lock + clamp is
+* The hand correction and the foot controller `feet.py` are **on by default** since S picked them (2026-12-24).
+  `--no-learned-post` (or `VRHP_LEARNED_POST=0`) turns them off; window exports need that. The October foot lock + clamp is
   offline only; it was never ported.
 * Foot controller: each foot is planted (does not move), swinging (one arc to a landing point) or free
   (sitting, lying, jumping). A step starts when the model's foot is far enough from the plant.
@@ -19,9 +21,9 @@ A/B (`r3_stream_full`) is a streaming model, and the runtime now runs that one.
 * ONNX + controller vs torch + controller: 4.7e-6 m worst (gate 1e-4).
 
 ```sh
-uv run python -m validation.sprint.export_onnx --ckpt $CK --out .cache/feet/stream.onnx
-uv run python -m validation.sprint.parity gate --ckpt $CK --onnx .cache/feet/stream.onnx --post
-uv run python -m validation.sprint.run_model_parity --ckpt $CK --onnx .cache/feet/stream.onnx --threads 1 --post
+uv run python -m validation.sprint.export_onnx --ckpt $CK --out .cache/runtime/live.onnx
+uv run python -m validation.sprint.parity gate --ckpt $CK --onnx .cache/runtime/live.onnx --post
+uv run python -m validation.sprint.run_model_parity --ckpt $CK --onnx .cache/runtime/live.onnx --threads 1 --post
 uv run python -m validation.sprint.cache_raw --help   # then: python -m validation.sprint.feet_eval --raw .cache/feet/raw
 ```
 
@@ -174,7 +176,7 @@ uv sync --group runtime                       # onnxruntime + onnx; no torch nee
 # once: the untracked OpenVR overlay addon (see godot/README.md)
 New-Item -ItemType Junction -Path godot\addons\godot-openvr-overlay -Target S:\code\godot-openvr-overlay\project\addons\godot-openvr-overlay
 # terminal 1: sidecar (the model sees your standing head-joint height: eye height minus ~10 cm)
-uv run python -m validation.scripts.run_live_capture_recorder --estimator learned --learned-model .cache\r4a\e1.onnx --learned-threads 2 --learned-height-m 1.70 --no-raw-log
+uv run python -m validation.scripts.run_live_capture_recorder --estimator learned --learned-model .cache\r4a\e1.onnx --learned-threads 2 --learned-height-m 1.70 --no-learned-post --no-raw-log
 # terminal 2: the overlay scene (res://scenes/live_overlay_debug.tscn is the main scene)
 & 'S:\lib\godot\bin\godot.windows.editor.x86_64.console.exe' --path godot --scene res://scenes/live_overlay_debug.tscn -- --estimate-hz 60
 ```

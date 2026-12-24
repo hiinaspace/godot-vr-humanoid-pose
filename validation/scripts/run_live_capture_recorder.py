@@ -75,9 +75,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--learned-skeleton", choices=("xsens", "cmu"))
     parser.add_argument(
         "--learned-post",
-        action="store_true",
+        action=argparse.BooleanOptionalAction,
         default=None,
-        help="Foot stepping and hand correction (feet.BodyPost); needs a streaming model.",
+        help="Foot stepping and hand correction (feet.BodyPost), on by default; "
+        "window models (October exports) need --no-learned-post.",
     )
     parser.add_argument(
         "--learned-height-m",

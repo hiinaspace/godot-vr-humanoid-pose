@@ -42,14 +42,14 @@ ARM_PER_HEIGHT = 0.58 / 1.7
 SHOULDER_PER_HEIGHT = 0.35 / 1.7
 
 CONFIG: dict = dict(
-    model_path=os.environ.get("VRHP_LEARNED_MODEL", ".cache/r4a/model.onnx"),
+    model_path=os.environ.get("VRHP_LEARNED_MODEL", ".cache/runtime/live.onnx"),
     threads=int(os.environ.get("VRHP_LEARNED_THREADS", "1")),
     skeleton=os.environ.get("VRHP_LEARNED_SKELETON", "xsens"),
     frame=os.environ.get("VRHP_LEARNED_FRAME", "godot"),
     height_m=float(os.environ["VRHP_LEARNED_HEIGHT_M"])
     if "VRHP_LEARNED_HEIGHT_M" in os.environ
     else None,
-    post=os.environ.get("VRHP_LEARNED_POST", "0") == "1",
+    post=os.environ.get("VRHP_LEARNED_POST", "1") == "1",
     stats_every=int(os.environ.get("VRHP_LEARNED_STATS_EVERY", "300")),
 )
 

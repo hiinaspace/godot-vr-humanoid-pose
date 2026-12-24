@@ -116,7 +116,7 @@ def main(argv=None) -> int:
             "model",
             "--learned-threads",
             str(a.threads),
-            *(["--learned-post"] if a.post else []),
+            "--learned-post" if a.post else "--no-learned-post",
             "--port",
             str(a.port),
             "--no-raw-log",

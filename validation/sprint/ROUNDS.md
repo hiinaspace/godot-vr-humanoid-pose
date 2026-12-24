@@ -348,3 +348,27 @@ What did not get better:
 **Limits:** RoboMoCap train and test share one capture setup and script, so part of the gain may be that setup (skeleton proportions, routine) and not floor motion
 in general. The mix and the data changed together. Two validation people and one test person.
 "Upper" is the mean over `conventions.UPPER_IDX` on the cached output. Old checkpoint `r3_stream_full` is kept; S's blinded look decides which one ships.
+
+### S's verdict on `r5_robo` (2026-12-24): the new model wins, and is now the runtime default
+
+Blind item with 9 seeded random clips (getting up, on the floor, getting up in older recordings), both models with the same foot controller.
+A = `r5_robo`, B = `r3_stream_full`. S: "A looks better". "In these A has the edge in all 3. B has more odd steps/leg crossings/backwards knees
+while A keeps them all pretty stable even in the on the floor version."
+
+New column `follow` in `feet_eval.py`: share of real foot moves (over 15 cm in 0.5 s) in which the shown foot moves over 7.5 cm. With the controller:
+
+| | follow, all, old | follow, all, new | knee pops/min, old | new |
+|---|---|---|---|---|
+| floor takes, p03+p05 (val) | 0.51 | **0.21** | 4.8 | 0.1 |
+| floor takes, p08 (test) | 0.63 | **0.26** | 16.5 | 1.6 |
+| cmu_val | 0.68 | 0.69 | 9.9 | 8.8 |
+| xsens_val | 0.50 | 0.52 | 0.0 | 0.0 |
+
+**Shows:** S prefers still, plausible legs on the floor over legs that move more but swing, cross and bend wrong. The missing foot motion is
+limited to floor motion; walking did not lose any.
+**Does not show:** that feet staying still is right. S judged 9 short clips of stick figures from outside, not his own legs in a mirror, where he knows when
+he moved a foot. Nine clips and one judge. The run's description was in the chat before he answered; the item asked him not to read it.
+**Next training bar:** false swings and `follow` together. Floor `follow` must rise from 0.21 towards the old 0.51 with swings at or below today's 12.1.
+
+Runtime with `r5_robo`: ONNX plus controller vs torch 2.4e-6 m worst (gate 1e-4); Godot headless at a paced 90 Hz: 540 of 540 answered, none skipped, round trip
+p50 1.6-1.8 / p99 2.4-3.0 ms, one thread.

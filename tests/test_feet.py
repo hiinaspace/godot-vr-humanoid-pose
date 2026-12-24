@@ -226,3 +226,17 @@ def test_false_swings_forgive_a_late_step_but_not_an_invented_one():
     late = still.copy()
     late[115:, 0, 0] = 0.3
     assert E.false_swings(late, moved).sum() == 0  # same step, 0.25 s late
+
+
+def test_follow_catches_a_frozen_foot_that_false_swings_misses():
+    from validation.sprint import feet_eval as E
+
+    still = np.zeros((240, 2, 3))
+    moved = still.copy()
+    moved[100:, 0, 0] = 0.3
+    assert E.false_swings(still, moved).sum() == 0
+    moves, hits = E.follow(still, moved)
+    assert moves.sum() > 0 and hits.sum() == 0
+    moves, hits = E.follow(moved, moved)
+    assert (moves == hits).all()
+    assert E.follow(moved, still)[0].sum() == 0

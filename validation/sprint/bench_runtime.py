@@ -104,7 +104,7 @@ def bench(onnx: Path, threads: int, n: int, hz: float, warm: int = 200) -> dict:
                 fk_.append(r.timing["fk"]),
                 tot.append(r.timing["total"]),
             )
-    est = LearnedEstimator(onnx, threads=threads, frame="model")
+    est = LearnedEstimator(onnx, threads=threads, frame="model", post=False)
     req = []
     cal = LC._calibration_from_message({"human_height_m": 1.7})
     del cal

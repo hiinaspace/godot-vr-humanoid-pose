@@ -13,6 +13,8 @@ Columns (GT gets its own row; "good" is close to GT, not zero):
   knee      knee pops per minute (> 20 deg in a frame where GT moves < 5 deg).
   swing     false swings per minute: a shown foot ends up > 20 cm away within 0.5 s although the
             real foot stays within 10 cm for 1.5 s around it. Unlike slide it forgives a late step.
+  follow    share of real foot moves (> 15 cm in 0.5 s) in which the shown foot moves > 7.5 cm.
+            Read it next to swing: a frozen foot has no false swings.
 Slices come from the tracked head: walk, crouchwalk, still, low, rise.
 """
 
@@ -89,6 +91,18 @@ def false_swings(pf, gf):
     return out
 
 
+def follow(pf, gf):
+    """[T, 2] moves: the real foot travels > 15 cm in 0.5 s; hits: the shown one > 7.5 cm then.
+    A foot that never moves scores 0 here, which false_swings cannot see."""
+    w = int(FPS / 2)
+    moves, hits = np.zeros((2, len(pf), 2), bool)
+    if len(pf) > w:
+        d = [np.linalg.norm((x[w:] - x[:-w])[..., [0, 2]], axis=-1) for x in (gf, pf)]
+        moves[w // 2 : w // 2 + len(d[0])] = d[0] > 0.15
+        hits[w // 2 : w // 2 + len(d[0])] = (d[0] > 0.15) & (d[1] > 0.075)
+    return moves, hits
+
+
 def slices(gt, floor, stand, ok):
     h = (gt[:, C.J["head"], 1] - floor) / stand
     k = int(FPS)
@@ -127,6 +141,7 @@ def measure(pos, gt, floor, stand):
     ).any(1)
     ps, gs = steps(pf), steps(gf)
     fs = false_swings(pf, gf)
+    moves, hits = follow(pf, gf)
     out = {}
     for name, sel in slices(gt, floor, stand, ok).items():
         if not sel.any():
@@ -136,6 +151,8 @@ def measure(pos, gt, floor, stand):
             "glide": float(glide[sel].sum()),
             "pop": float(pop[sel].sum()),
             "swing": float(fs[sel].sum()),
+            "moves": int(moves[sel].sum()),
+            "follows": int(hits[sel].sum()),
         }
         m["foot"], m["lower"] = (
             float(err[sel][:, FEET].mean(1).sum()),
@@ -239,6 +256,7 @@ def evaluate(raw: Path, sets, methods, workers=8, every=1, only=None):
                 "full": t("full") / n,
                 "knee": t("pop") / (n / FPS / 60),
                 "swing": t("swing") / (n / FPS / 60),
+                "follow": t("follows") / t("moves") if t("moves") else np.nan,
             }
     return out
 
