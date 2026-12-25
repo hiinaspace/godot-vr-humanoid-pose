@@ -4,7 +4,8 @@
 
 Columns (GT gets its own row; "good" is close to GT, not zero):
   glide     metres per minute the displayed feet travel sideways faster than 20 cm/s while within
-            2 cm of the floor in two adjacent frames. Needs no GT: also works on live captures.
+            2 cm of their resting height (until Round 5: of the floor) in two adjacent frames.
+            Needs no GT: also works on live captures.
   slide50/95  cm a displayed foot moves during one GT stance (>= 0.2 s).
   steps     predicted / GT step count; stepF1 steps matched within 0.2 s; len = step length ratio.
   still     cm/s foot speed while GT feet and hips are still.
@@ -15,6 +16,13 @@ Columns (GT gets its own row; "good" is close to GT, not zero):
             real foot stays within 10 cm for 1.5 s around it. Unlike slide it forgives a late step.
   follow    share of real foot moves (> 15 cm in 0.5 s) in which the shown foot moves > 7.5 cm.
             Read it next to swing: a frozen foot has no false swings.
+  lean50/90  cm from the point below the head to the line between the ankles: how far the body hangs
+            outside its feet. Compare with the real row; a body that steps in time matches it.
+  prelean   the same, median at the moment a shown step starts.
+  late      s, median start of a shown step after the real one it answers (same foot, -0.3..+1 s).
+  missed / extra   share of real steps nobody answers / of shown steps that answer none.
+  land      cm between the shown and the real landing point of matched steps, median.
+  hang      s per minute a foot stays (>= 0.3 s, < 10 cm/s) more than 3 cm above its resting height.
 Slices come from the tracked head: walk, crouchwalk, still, low, rise.
 """
 
@@ -103,6 +111,92 @@ def follow(pf, gf):
     return moves, hits
 
 
+def lean(feet, head):
+    """[T] metres from the head's ground point to the segment between the two ankles."""
+    a, b, h = feet[:, 0][:, [0, 2]], feet[:, 1][:, [0, 2]], head[:, [0, 2]]
+    d = b - a
+    u = np.sum((h - a) * d, -1) / np.maximum(np.sum(d * d, -1), 1e-9)
+    return np.linalg.norm(h - a - np.clip(u, 0.0, 1.0)[:, None] * d, axis=-1)
+
+
+def step_spans(p):
+    """Like ``steps`` but (first frame, last frame) of every step, per foot."""
+    v, out = hspeed(p), []
+    for k in (0, 1):
+        on, ev, s = False, [], 0
+        for t, x in enumerate(v[:, k]):
+            if not on and x > 40:
+                on, s = True, t
+            elif on and x < 20:
+                on = False
+                if t - s >= 5 and np.linalg.norm(p[t, k, [0, 2]] - p[s, k, [0, 2]]) >= 0.08:
+                    ev.append((s, t))
+        out.append(ev)
+    return out
+
+
+def answer_steps(shown, real):
+    """Pair each real step with the closest-in-time shown step of the same foot that starts between
+    0.3 s before and 1 s after it. Returns [(real span, shown span)], per foot."""
+    out = []
+    for a, b in zip(shown, real, strict=True):
+        pairs = sorted(
+            (abs(x[0] - g[0]), i, j)
+            for i, x in enumerate(a)
+            for j, g in enumerate(b)
+            if -0.3 * FPS <= x[0] - g[0] <= FPS
+        )
+        ua, ub, m = set(), set(), []
+        for _, i, j in pairs:
+            if i not in ua and j not in ub:
+                ua.add(i)
+                ub.add(j)
+                m.append((b[j], a[i]))
+        out.append(m)
+    return out
+
+
+def rest_height(feet, up):
+    """Ankle height above the floor of a foot that stands: per clip, from the real feet."""
+    y = feet[..., 1][up[:, None] & (hspeed(feet) < 10)]
+    return float(np.percentile(y, 25)) if y.size > 30 else None
+
+
+def hanging(feet, rest):
+    """[T] number of feet that stay in the air: slow for 0.3 s and > 3 cm above resting height."""
+    out = np.zeros(len(feet))
+    b = (feet[..., 1] > rest + 0.03) & (hspeed(feet) < 10)
+    for k in (0, 1):
+        for s, e in runs(b[:, k]):
+            if e - s >= 0.3 * FPS:
+                out[s:e] += 1
+    return out
+
+
+def step_faults(feet, head, real, sel, rest):
+    """The three faults S saw in the mirror (2026-12-24), as sums for ``evaluate``."""
+    ld = lean(feet, head) * 100
+    a, b = step_spans(feet), step_spans(real)
+    late, land, n_real, n_shown = [], [], 0, 0
+    for k, m in enumerate(answer_steps(a, b)):
+        n_real += sum(bool(sel[g[0]]) for g in b[k])
+        n_shown += sum(bool(sel[x[0]]) for x in a[k])
+        for g, x in m:
+            if sel[g[0]]:
+                late.append((x[0] - g[0]) / FPS)
+                land.append(100 * np.linalg.norm((feet[x[1], k] - real[g[1], k])[[0, 2]]))
+    return {
+        "lean": ld[sel][:: max(1, int(sel.sum()) // 3000)].tolist(),
+        "prelean": [float(ld[x[0]]) for q in a for x in q if sel[x[0]]],
+        "late": late,
+        "land": [float(x) for x in land],
+        "n_real": n_real,
+        "n_shown": n_shown,
+        "hang": float(hanging(feet, rest)[sel].sum() / FPS) if rest is not None else 0.0,
+        "hang_n": int(sel.sum()) if rest is not None else 0,
+    }
+
+
 def slices(gt, floor, stand, ok):
     h = (gt[:, C.J["head"], 1] - floor) / stand
     k = int(FPS)
@@ -121,11 +215,20 @@ def slices(gt, floor, stand, ok):
     }
 
 
-def measure(pos, gt, floor, stand):
-    ok = O3.valid_mask(gt)
+def measure(pos, gt, floor, stand, rest=None):
+    part = ~np.isfinite(gt).all((0, 2))  # joints nobody tracked (real headset recordings)
+    if part.any():
+        gt = np.where(part[None, :, None], pos, gt)
+    ok = np.ones(len(gt), bool) if part.any() else O3.valid_mask(gt)
     pf, gf = pos[:, FEET], gt[:, FEET]
+    up = ok & (gt[:, C.J["head"], 1] - floor > 0.85 * stand)
+    own = rest_height(pf, up)
+    if rest is None:
+        # The shown feet may rest higher than the real ones (another ankle), never count as lower.
+        found = [h for h in (rest_height(gf, up), own) if h is not None]
+        rest = max(found) if found else None
     v, gv = hspeed(pf), hspeed(gf)
-    low = pf[..., 1] < floor + 0.02
+    low = pf[..., 1] < max(floor, own if own is not None else floor) + 0.02
     low[1:] &= low[:-1]
     glide = np.where(low & (v > 20), v / 100 / FPS, 0).sum(1)
     contact = (gf[..., 1] < floor + O2.CONTACT_H) & (gv < O2.CONTACT_V * 100)
@@ -183,6 +286,7 @@ def measure(pos, gt, floor, stand):
                     used.add(min(c)[1])
                     hit += 1
         m.update(sp=np_, sg=ng, hit=hit, lp=lens, lg=leng)
+        m.update(step_faults(pf, pos[:, C.J["head"]], gf, sel, rest))
         out[name] = m
     return out
 
@@ -222,6 +326,11 @@ def _job(a):
     }
 
 
+def pct(ms, key, q) -> float:
+    x = np.concatenate([m[key] for m in ms])
+    return float(np.percentile(x, q)) if x.size else np.nan
+
+
 def evaluate(raw: Path, sets, methods, workers=8, every=1, only=None):
     files = [f for s in sets for f in sorted((raw / s).glob("*.npz"))][::every]
     if only:
@@ -257,6 +366,14 @@ def evaluate(raw: Path, sets, methods, workers=8, every=1, only=None):
                 "knee": t("pop") / (n / FPS / 60),
                 "swing": t("swing") / (n / FPS / 60),
                 "follow": t("follows") / t("moves") if t("moves") else np.nan,
+                "lean50": pct(ms, "lean", 50),
+                "lean90": pct(ms, "lean", 90),
+                "prelean": pct(ms, "prelean", 50),
+                "late": pct(ms, "late", 50),
+                "missed": 1 - sum(len(m["late"]) for m in ms) / max(t("n_real"), 1),
+                "extra": 1 - sum(len(m["late"]) for m in ms) / max(t("n_shown"), 1),
+                "land": pct(ms, "land", 50),
+                "hang": t("hang") / max(t("hang_n") / FPS / 60, 1e-9),
             }
     return out
 

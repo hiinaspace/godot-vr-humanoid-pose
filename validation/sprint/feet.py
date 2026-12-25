@@ -17,7 +17,7 @@ evaluation loops over the same ``step`` the live sidecar calls; there is no seco
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
@@ -41,13 +41,13 @@ class FeetConfig:
     contact_tau: float = 0.05  # s, smoothing of p(contact)
     contact_on: float = 0.5
     contact_off: float = 0.25
-    err_lift: float = 0.15  # m, needed with "contact off" before a step starts
-    err_slow: float = 0.20  # m, step trigger when the body is slow ...
-    err_fast: float = 0.30  # ... and at err_fast_speed
+    err_lift: float = 0.12  # m, needed with "contact off" before a step starts
+    err_slow: float = 0.25  # m, step trigger when the body is slow ...
+    err_fast: float = 0.35  # ... and at err_fast_speed
     err_fast_speed: float = 1.0
-    reach: float = 1.10  # of leg length: a plant further away must step (see heel_rise)
+    reach: float = 1.02  # of leg length: a plant further away must step (see heel_rise)
     reach_hard: float = 1.14  # ... and here it steps even if the other foot is in the air
-    min_stance: float = 0.10  # s the other foot must have been planted before this one lifts
+    min_stance: float = 0.03  # s the other foot must have been planted before this one lifts
     double_swing_speed: float = 2.2  # m/s, above this both feet may be off the ground
     swing_base: float = 0.20
     swing_per_m: float = 0.25
@@ -72,6 +72,26 @@ class FeetConfig:
     ankle_max: float = 0.07  # m, highest accepted plant height (ankle joint, floor error, heels)
     ankle_rise: float = 0.03  # m/s, how fast the plant height may creep up to the model's feet
     swing_vmax: float = 5.0  # m/s peak foot speed, stretches the swing when the step is long
+    # Step when the capture point leaves the feet (ROUNDS.md Round 6). 0 = the trigger above only.
+    xcom_margin: float = 0.06  # m the capture point may lie outside the line between the ankles
+    xcom_time: float = 0.32  # s of current velocity: sqrt(leg length / g)
+    min_step: float = 0.20  # m, never start a shorter step for balance (no shuffling)
+    phase_gain: float = 0.5  # m, how much p(contact) counts when choosing the foot that steps
+    upright: float = 0.85  # head height / standing: below it ROUND5's step triggers stay
+    ankle_rest: float = 0.055  # m, planted ankle height while upright (0 = creep after the model)
+
+
+# The controller of Round 5, which S saw in the mirror on 2026-12-24.
+ROUND5 = dict(
+    xcom_margin=0.0,
+    phase_gain=0.0,
+    ankle_rest=0.0,
+    err_lift=0.15,
+    err_slow=0.20,
+    err_fast=0.30,
+    reach=1.10,
+    min_stance=0.10,
+)
 
 
 @dataclass
@@ -93,6 +113,10 @@ def _smooth(u):
 class FootController:
     def __init__(self, cfg: FeetConfig | None = None):
         self.cfg = cfg or FeetConfig()
+        # S found standing up and sitting down good as they were, and the new trigger made more
+        # false swings there (ROUNDS.md Round 6).
+        old = {k: v for k, v in ROUND5.items() if k != "ankle_rest"}
+        self.bent = replace(self.cfg, **old) if self.cfg.xcom_margin else self.cfg
         self.reset()
 
     def reset(self):
@@ -129,17 +153,23 @@ class FootController:
         c = self.cfg
         dt = c.dt
         if self.prev is None:
-            self.prev = (list(hips), head[1])
+            mid = [0.5 * (hips[i] + head[i]) for i in range(3)]
+            self.prev = (mid if c.xcom_margin else list(hips), head[1])
             for k in (0, 1):
                 self.feet[k].p = list(feet[k])
                 self.feet[k].contact = contact[k]
                 self.feet[k].t = 1.0
+        if c.xcom_margin:  # the body's middle; the head half of it is measured, not inferred
+            hips_only, hips = hips, [0.5 * (hips[i] + head[i]) for i in range(3)]
+        else:
+            hips_only = hips
         last_hips, last_head = self.prev
         a = dt / (dt + c.vel_tau)
         for i in range(3):
             self.vel[i] += a * ((hips[i] - last_hips[i]) / dt - self.vel[i])
         self.head_v += a * ((head[1] - last_head) / dt - self.head_v)
         self.prev = (list(hips), head[1])
+        com, hips = hips, hips_only
         a = dt / (dt + c.contact_tau)
         for k in (0, 1):
             self.feet[k].contact += a * (contact[k] - self.feet[k].contact)
@@ -147,7 +177,11 @@ class FootController:
         speed = math.hypot(self.vel[0], self.vel[2])
         low = min(feet[0][1], feet[1][1]) - floor
         self.ankle = min(max(min(low, self.ankle + c.ankle_rise * dt), 0.0), c.ankle_max)
+        if c.ankle_rest and head[1] - floor >= c.upright * stand:
+            self.ankle = c.ankle_rest
         gy = floor + self.ankle
+        if head[1] - floor < c.upright * stand:
+            c = self.bent
 
         want = [0.0, 0.0]
         for k in (0, 1):
@@ -171,6 +205,8 @@ class FootController:
                     want[k] = e / lim
                 if d > c.reach * leg and e > 0.03:
                     want[k] = max(want[k], 1.0) + (d / leg - c.reach) * 20.0
+        if c.xcom_margin and self.body == STAND and not any(want):
+            self._balance(want, feet, com)
         for k in sorted((0, 1), key=lambda i: -want[i]):
             if want[k] <= 0:
                 continue
@@ -202,6 +238,29 @@ class FootController:
                 ft.p[1] = max(ft.p[1], gy)
             out.append(list(ft.p))
         return out
+
+    def _balance(self, want, feet, com):
+        """Ask for a step when the capture point lies outside the line between the planted feet."""
+        c, (a, b) = self.cfg, self.feet
+        if a.mode != PLANTED or b.mode != PLANTED:
+            return
+        x, z = com[0] + c.xcom_time * self.vel[0], com[2] + c.xcom_time * self.vel[2]
+        dx, dz = b.p[0] - a.p[0], b.p[2] - a.p[2]
+        u = ((x - a.p[0]) * dx + (z - a.p[2]) * dz) / max(dx * dx + dz * dz, 1e-9)
+        u = min(1.0, max(0.0, u))
+        out = math.hypot(x - a.p[0] - u * dx, z - a.p[2] - u * dz)
+        if out <= c.xcom_margin:
+            return
+        gain = []
+        for ft, m in zip(self.feet, feet, strict=True):
+            g = self._landing(m, 0.3)
+            gain.append(math.hypot(g[0] - ft.p[0], g[1] - ft.p[2]))
+        lead = c.phase_gain * (
+            b.contact - a.contact
+        )  # the foot the model has in the air goes first
+        k = 0 if gain[0] + lead >= gain[1] else 1
+        if gain[k] > c.min_step:
+            want[k] = out / c.xcom_margin
 
     def _swing(self, ft, m, speed):
         c = self.cfg

@@ -240,3 +240,61 @@ def test_follow_catches_a_frozen_foot_that_false_swings_misses():
     moves, hits = E.follow(moved, moved)
     assert (moves == hits).all()
     assert E.follow(moved, still)[0].sum() == 0
+
+
+def _start_walking(cfg):
+    """Stand 1 s, then walk at 1 m/s: how far the body gets past its feet before the first step."""
+    x = lambda t: (0.0, max(0.0, t - 1.0))  # noqa: E731
+    out, modes = drive(x, n=240, cfg=cfg)
+    first = next(i for i, m in enumerate(modes) if F.SWING in m[1:])
+    return x(first * DT)[1] - out[first, :, 2].max()
+
+
+def test_walking_off_steps_before_the_body_hangs_over():
+    new, old = _start_walking(None), _start_walking(F.FeetConfig(**F.ROUND5))
+    assert new < 0.12 < old  # S, 2026-12-24: "too much leaning vs stepping into place"
+
+
+def test_a_foot_out_of_reach_steps_instead_of_hanging():
+    """The body stops 30 cm past one foot; the raised heel must not be the resting pose."""
+
+    def lifted(cfg):
+        L = lengths()
+        body = F.BodyPost(L, 1.6, cfg=cfg)
+        hip = body.leg * 1.0
+        pos = np.zeros((C.NJ, 3))
+        pos[:, 1] = 1.0
+        ys = []
+        for i in range(240):
+            z = 0.30 * min(1.0, max(0.0, i - 60) / 30)
+            pos[J["hips"]], pos[J["head"]] = (0.0, hip, z), (0.0, 1.6, z)
+            for s, x in (("left", 0.1), ("right", -0.1)):
+                pos[J[s + "_knee"]] = (x, 0.5, z + 0.03)
+                pos[J[s + "_foot"]] = (x, 0.05, 0.5 * z + 0.05)  # the model lags behind the body
+            moved = body.tick(pos.tolist(), (1.0, 1.0), (0.0, 0.0, 1.0))
+            ys.append([moved[J[s + "_foot"]][1][1] for s in ("left", "right")])
+        return np.max(ys[-60:]) - np.min(ys[:60])
+
+    assert lifted(None) < 0.035 < lifted(F.FeetConfig(**F.ROUND5))
+
+
+def test_step_faults_tell_a_late_step_a_lean_and_a_hanging_foot():
+    from validation.sprint import feet_eval as E
+
+    n, head = 360, np.zeros((360, 3))
+    head[:, 1] = 1.6
+    head[:, 2] = np.clip((np.arange(n) - 100) / 60, 0, 0.4)
+    real = np.zeros((n, 2, 3))
+    real[:, 0, 0], real[:, 1, 0] = 0.1, -0.1
+    real[..., 1] = 0.06
+    ramp = lambda at: 0.4 * np.clip((np.arange(n) - at) / 18, 0, 1)  # noqa: E731
+    late = real.copy()
+    for k in (0, 1):
+        real[:, k, 2], late[:, k, 2] = ramp(100 + 20 * k), ramp(124 + 20 * k)
+    sel = np.ones(n, bool)
+    same, off = (E.step_faults(x, head, real, sel, 0.06) for x in (real, late))
+    assert max(map(abs, same["late"])) == 0 and max(same["land"]) == 0 and same["hang"] == 0
+    assert np.allclose(off["late"], 0.4, atol=0.02) and np.mean(off["lean"]) > np.mean(same["lean"])
+    stuck = real.copy()
+    stuck[200:260, 0, 1] = 0.12
+    assert abs(E.step_faults(stuck, head, real, sel, 0.06)["hang"] - 1.0) < 0.05

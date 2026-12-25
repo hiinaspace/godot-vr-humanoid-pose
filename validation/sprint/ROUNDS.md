@@ -448,3 +448,66 @@ input now gets the wrong flag: `xsens_val` upper error 4.6 -> 7.3 cm.
 Open from the review: an answer that misses its frame is drawn with the newer hand rotation, and the 7 ms wait is over half a 90 Hz frame (5 of 1994 answers
 were late).
 **Next training idea:** drop the flag, or hide it at random, so the model cannot depend on something a headset cannot know.
+
+## Round 6 (2026-12-24): steps instead of leaning
+
+S in the headset: arms, floor and standing-to-sitting are good. Three faults in the feet: "too much leaning vs stepping into place", odd step placement
+while moving, and "sometimes the feet lift off a little bit and stay there".
+
+New columns in `feet_eval.py` (definitions there): `lean50/90`, `prelean`, `late`, `missed`, `extra`, `land`, `hang`. Real feet score 0 on late, missed, extra and land.
+
+**Where each fault comes from** (S's own mirror session replayed through every stage, 26,779 frames, and real feet as reference):
+
+* **Leaning: the controller.** It waits until the planted foot is 20 to 30 cm from the network's foot. When a walking step starts, the body hangs 10.8 cm
+  outside the feet on cmu_val; real people 5.9, the network without the controller 4.8.
+* **Feet that lift and stay: the controller and the drawing.** When a planted foot is out of reach the leg solver raises its ankle in place (`heel_rise`), up to 12 cm
+  and for up to 1.8 s, and only 110 % of leg length forces a step. The mirror kept the shoe level below 12 cm, so the whole shoe floated.
+  The height of a planted foot also followed the network's feet, which sink below the floor (0 to 7 cm within one session).
+* **Odd placement: both.** To be split below.
+
+### Bar for the new step trigger (written before it was built)
+
+No retraining. On cmu_val and xsens_val, `r5_robo`, cmu flag, against today's controller; all must hold:
+
+1. walk `prelean` closes at least half of the gap to real people.
+2. `hang` over all frames at most 1.5 times real people.
+3. walk `stepF1` and `land` no worse; walk `steps` between 0.8 and 1.25 of real.
+4. all: `swing` at most 0.5 per minute higher, `glide` at most 1 m/min higher; floor takes (RoboMoCap p03+p05): `swing` while rising no higher than 7.2.
+5. S's own session and his tracked recordings, not used for tuning: `prelean` and `hang` fall too.
+
+If 1 fails after tuning, the trigger is not enough and step timing needs a network output (step phase).
+
+### Result of the new trigger (2026-12-24): passes 1, 2 and 5; misses parts of 3 and 4 by a little
+
+A step now starts when the **capture point** (body middle + 0.32 s of its velocity) lies more than 6 cm outside the line between the ankles. On cmu_val that
+signal separates real step starts from other frames at AUC 0.79; how far the head hangs over does it at 0.55. The network's contact output helps choose
+the foot. Out of reach now means 102 % of leg length, not 110 %. Below 85 % of standing height the Round 5 triggers stay, because S liked those transitions.
+Knobs were tuned on half of cmu_val.
+
+| with `r5_robo`, cmu flag | real | network alone | Round 5 | new | bar |
+|---|---|---|---|---|---|
+| cmu_val walk: `prelean`, cm | 5.8 | 4.7 | 10.9 | **8.3** | <= 8.34 |
+| cmu_val all: `hang`, s/min | 5.5 | 1.8 | 8.9 | **4.4** | <= 8.3 |
+| cmu_val walk: `stepF1` | 1 | 0.55 | 0.54 | 0.56 | >= 0.54 |
+| cmu_val walk: `land`, cm | 0 | 18.4 | 21.9 | 23.2 | <= 21.9, **missed** |
+| cmu_val walk: `steps` | 1 | 0.64 | 1.05 | 1.27 | 0.8 to 1.25, **missed** |
+| cmu_val all: `swing` / `glide` per min | 0 / 6.9 | 2.5 / 20.7 | 4.1 / 6.0 | 4.0 / 6.9 | +0.5 / +1 |
+| RoboMoCap p03+p05 rising: `swing` per min | 0 | 6.0 | 7.2 | 9.0 | <= 7.2, **missed** (15 events instead of 12 in 1.7 min) |
+| S's tracked recordings, all: `prelean`, cm | 4.8 | 3.8 | 11.6 | 6.3 | lower |
+| S's tracked recordings, all: `hang`, s/min | 5.7 | 7.1 | 13.4 | 3.1 | lower |
+| S's mirror session: shoe hovering while still, s | - | - | 23.5 | 6.3 | lower |
+| S's mirror session: feet from under the hips at step start, cm | - | - | 21.5 | 13.0 | lower |
+
+Three choices were made after looking at validation results: the 85 % gate, the fixed ankle height only while upright, and `glide` measured from resting height
+(planted ankles now sit 5.5 cm up, where the old rule could not see them; older `glide` numbers are not comparable).
+
+**Odd placement:** landing points are 18 cm off for the network alone and 23 with either controller, so most of it is the network. Of the real steps in S's
+tracked recordings, mostly small shifts while standing, 91 % have no answer from the network. Three points hold little about those.
+
+**Xsens is no reference for lean.** Of 1,536 s of real Xsens standing still at full height, 280 s (18 %) have the head more than 25 cm outside the feet, the whole body tilted
+as one piece. Some may lean on furniture; most cannot stand like that, which fits drift in inertial capture. These frames are in the training set. A
+retrain should mask them.
+
+**Shoulders:** relative to the chest the shown shoulders are 2.5 cm (cmu_val) and 1.3 cm (xsens_val) off. On Xsens they follow real shrugs with correlation 0.66 and
+forward reaches with 0.37; in most CMU clips the real ones do not move at all, so they teach nothing. The mirror now draws collarbones and a spine line, and
+shoes turn around their toes when the heel lifts.
