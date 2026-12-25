@@ -10,6 +10,8 @@ const THIGH_FROM_HIPS = Vector3(0.09, -0.04, 0.0)
 const BONE = Color(0.93, 0.90, 0.80)
 const ANKLE_FLAT_M = 0.20  # below this the toes stay down, above ANKLE_FREE_M the sole follows the shin
 const ANKLE_FREE_M = 0.32
+const RIBS = Vector3(0.165, 0.19, 0.12)
+const COLLAR_PARTS = 4
 const TOE_AHEAD_M = 0.18
 const SOLE_BELOW_ANKLE_M = 0.08
 
@@ -29,7 +31,8 @@ func _init(show_head: bool = true) -> void:
 		_add("skull", _ball(), SKIN)
 		_add("nose", _ball(), SKIN)
 	for side in ["left_", "right_"]:
-		_add(side + "collarbone", _tube(0.013, 0.013), BONE)
+		for i in COLLAR_PARTS:
+			_add(side + "collarbone%d" % i, _tube(0.013, 0.013), BONE)
 		_add(side + "deltoid", _ball(), SHIRT)
 		_add(side + "upper_arm", _tube(0.048, 0.038), SHIRT)
 		_add(side + "elbow_ball", _ball(), SKIN)
@@ -55,11 +58,14 @@ func set_pose(joints: Dictionary, hands: Dictionary) -> void:
 	var tilt = Basis(Quaternion(hips.basis.y.normalized(), trunk.normalized())) * hips.basis
 	_blob("belly", hips.origin + trunk * 0.55, tilt, Vector3(0.14, trunk.length() * 0.5 + 0.09, 0.105))
 	var shoulders: Vector3 = (joints["left_shoulder"].origin + joints["right_shoulder"].origin) * 0.5
-	_blob("ribs", chest.origin.lerp(shoulders, 0.45), chest.basis, Vector3(0.165, 0.19, 0.12))
+	var ribs = Transform3D(chest.basis.orthonormalized(), chest.origin.lerp(shoulders, 0.45))
+	_blob("ribs", ribs.origin, chest.basis, RIBS)
 	var neck_base = chest.origin.lerp(head.origin, 0.5)
 	var back = -hips.basis.z.normalized()
 	var spine: Vector3 = joints["spine"].origin if joints.has("spine") else hips.origin.lerp(chest.origin, 0.5)
 	var line = [hips.origin + back * 0.118, spine + back * 0.112, chest.origin - chest.basis.z.normalized() * 0.125, neck_base - chest.basis.z.normalized() * 0.06]
+	for i in range(2, 4):
+		line[i] = _outside(ribs, line[i], -1.0)
 	for i in 3:
 		_segment("spine%d" % i, line[i], line[i + 1])
 	var throat = neck_base + chest.basis.z.normalized() * 0.07
@@ -73,7 +79,11 @@ func set_pose(joints: Dictionary, hands: Dictionary) -> void:
 		var shoulder: Vector3 = joints[p + "shoulder"].origin
 		var elbow: Vector3 = joints[p + "elbow"].origin
 		var wrist: Vector3 = joints[p + "hand"].origin
-		_segment(p + "collarbone", throat, shoulder + chest.basis.z.normalized() * 0.062)
+		var tip = shoulder + chest.basis.z.normalized() * 0.066
+		for i in COLLAR_PARTS:
+			var a = _outside(ribs, throat.lerp(tip, float(i) / COLLAR_PARTS), 1.0)
+			var b = _outside(ribs, throat.lerp(tip, float(i + 1) / COLLAR_PARTS), 1.0)
+			_segment(p + "collarbone%d" % i, a, b)
 		_blob(p + "deltoid", shoulder, chest.basis, Vector3.ONE * 0.06)
 		_segment(p + "upper_arm", shoulder, elbow)
 		_blob(p + "elbow_ball", elbow, Basis.IDENTITY, Vector3.ONE * 0.039)
@@ -92,6 +102,15 @@ func set_pose(joints: Dictionary, hands: Dictionary) -> void:
 		var sunk = maxf(0.0, SOLE_BELOW_ANKLE_M - (foot.origin.y - floor_m))
 		var shoe = foot.origin + sole * Vector3(0.0, 0.035 - SOLE_BELOW_ANKLE_M, 0.055) + Vector3.UP * sunk
 		_blob(p + "shoe", shoe, sole, Vector3(0.085, 0.07, 0.25))
+
+
+# Moves a point forward (or back) until it lies just outside the ribs, so a bone is never hidden.
+func _outside(ribs: Transform3D, at: Vector3, way: float) -> Vector3:
+	var q = ribs.affine_inverse() * at
+	var room = 1.0 - pow(q.x / RIBS.x, 2) - pow(q.y / RIBS.y, 2)
+	if room > 0.0:
+		q.z = way * maxf(way * q.z, RIBS.z * sqrt(room) + 0.012)
+	return ribs * q
 
 
 # The model has no toes: the foot joint carries the shin's rotation. Flat near the floor.
