@@ -29,7 +29,7 @@ STANCE_M = 0.10  # half the distance between nominal feet
 def calib_of(z) -> O.Calib:
     n = z["lengths"]
     arm = float(n[J["left_elbow"]] + n[J["left_hand"]])
-    return O.Calib(float(z["height"]), arm, 0.35 / 1.7 * float(z["height"]), 0.0)
+    return O.Calib(float(z["height"]), arm, 0.35 / 1.7 * float(z["height"]), float(z["floor"]))
 
 
 def basis(z):
@@ -51,7 +51,8 @@ def with_steps(pos, z):
         p = pos[t].copy()
         for name, s in (("left", 1.0), ("right", -1.0)):
             foot = p[J["hips"]] + s * STANCE_M * side[t]
-            p[J[name + "_foot"]] = (foot[0], floor + 0.055, foot[2])
+            foot[1] = floor + 0.055
+            p[J[name + "_foot"]] = foot
             p[J[name + "_knee"]] = 0.5 * (foot + p[J["hips"]]) + 0.05 * frame[t, :, 2]
         moved = body.tick(p.tolist(), (1.0, 1.0), frame[t, :, 2].tolist())
         for j, (_, b) in moved.items():
@@ -72,12 +73,24 @@ def network(z, model):
     return R.fk(rot, root, z["lengths"])
 
 
+def jitter(p, joints) -> float:
+    """Mean size of the third difference, in 100 m/s^3 (the unit of the published tables)."""
+    return float(np.linalg.norm(np.diff(p[:, joints], 3, axis=0), axis=-1).mean() * C.FPS**3 / 100)
+
+
+HEAD_JUMPS = 50.0  # a head this jittery is a tracking fault; people stay under 10
+BODY = [J[n] for n in ("hips", "spine", "chest", "left_shoulder", "right_shoulder")]
+LEGS = [J[n] for n in ("left_knee", "right_knee", "left_foot", "right_foot")]
+
+
 def job(a):
     path, name, ckpt = a
     z = dict(np.load(path))
     gt = z["gt"].astype(float)
     if len(gt) < 60:
         return None
+    if jitter(z["inputs"][:, None, :3].astype(float), [0]) > HEAD_JUMPS:
+        return None  # the headset's own track was broken
     if ckpt:
         from validation.sprint import train
 
@@ -94,6 +107,11 @@ def job(a):
     if ok.any() and "all" in m:
         m["all"]["hips"] = float(hips[ok].sum())
         m["all"]["upper"] = float(e[ok].sum()) if e is not None else np.nan
+        whole = 100 * np.linalg.norm(pos - gt, axis=-1).mean(-1)
+        m["all"]["body"] = float(whole[ok].sum())
+        for k, js in (("jit_trunk", BODY), ("jit_legs", LEGS)):
+            m["all"][k] = jitter(pos, js) * int(ok.sum())
+            m["all"][k + "_gt"] = jitter(gt, js) * int(ok.sum())
     return name, m
 
 
@@ -103,6 +121,8 @@ def pool(ms) -> dict:
         x = [m[s] for m in ms if s in m]
         n = sum(m["n"] for m in x)
         t = lambda k, x=x: sum(m[k] for m in x)  # noqa: E731
+        if not n:
+            continue
         out[s] = {
             "min": n / C.FPS / 60,
             "foot": t("foot") / n,
@@ -115,7 +135,8 @@ def pool(ms) -> dict:
             "knee": t("pop") / (n / C.FPS / 60),
         }
         if s == "all":
-            out[s] |= {"hips": t("hips") / n, "upper": t("upper") / n}
+            out[s] |= {"hips": t("hips") / n, "upper": t("upper") / n, "body": t("body") / n}
+            out[s] |= {k: t(k) / n for k in x[0] if k.startswith("jit_")}
     return out
 
 
@@ -130,6 +151,9 @@ def main() -> None:
     ap.add_argument("--out", type=Path, required=True)
     a = ap.parse_args()
     who = [tuple(x.split("=", 1)) for x in a.ckpt]
+    for n, c in who:
+        if not Path(c).is_file():
+            ap.error(f"no checkpoint for {n}: {c!r}")  # an empty path would score Basis
     who += [("basis", ""), ("basis_steps", "")] if a.classical else []
     res = json.loads(a.out.read_text()) if a.out.exists() else {}
     for data, path in (("cmu_val", a.cmu), ("real", a.real)):
@@ -144,7 +168,7 @@ def main() -> None:
         for n, ms in got.items():
             res.setdefault(n, {})[data] = pool(ms)
             print(data, n, {k: round(v, 2) for k, v in res[n][data]["all"].items()})
-            print("   walk", {k: round(v, 2) for k, v in res[n][data]["walk"].items()}, flush=True)
+            print("   walk", {k: round(v, 2) for k, v in res[n][data].get("walk", {}).items()})
     a.out.write_text(json.dumps(res, indent=1))
 
 

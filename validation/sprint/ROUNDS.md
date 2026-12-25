@@ -493,8 +493,8 @@ Knobs were tuned on half of cmu_val.
 | cmu_val walk: `steps` | 1 | 0.64 | 1.05 | 1.27 | 0.8 to 1.25, **missed** |
 | cmu_val all: `swing` / `glide` per min | 0 / 6.9 | 2.5 / 20.7 | 4.1 / 6.0 | 4.0 / 6.9 | +0.5 / +1 |
 | RoboMoCap p03+p05 rising: `swing` per min | 0 | 6.0 | 7.2 | 9.0 | <= 7.2, **missed** (15 events instead of 12 in 1.7 min) |
-| S's tracked recordings, all: `prelean`, cm | 4.8 | 3.8 | 11.6 | 6.3 | lower |
-| S's tracked recordings, all: `hang`, s/min | 5.7 | 7.1 | 13.4 | 3.1 | lower |
+| S's tracked recordings, all (corrected, see below): `prelean`, cm | 5.3 | 6.9 | 16.2 | 6.2 | lower |
+| S's tracked recordings, all (corrected): `hang`, s/min | 5.6 | 6.1 | 12.0 | 2.9 | lower |
 | S's mirror session: shoe hovering while still, s | - | - | 23.5 | 6.3 | lower |
 | S's mirror session: feet from under the hips at step start, cm | - | - | 21.5 | 13.0 | lower |
 
@@ -502,7 +502,7 @@ Three choices were made after looking at validation results: the 85 % gate, the 
 (planted ankles now sit 5.5 cm up, where the old rule could not see them; older `glide` numbers are not comparable).
 
 **Odd placement:** landing points are 18 cm off for the network alone and 23 with either controller, so most of it is the network. Of the real steps in S's
-tracked recordings, mostly small shifts while standing, 91 % have no answer from the network. Three points hold little about those.
+tracked recordings, mostly small shifts while standing, 98 % have no answer from the network. Three points hold little about those.
 
 **Xsens is no reference for lean.** Of 1,536 s of real Xsens standing still at full height, 280 s (18 %) have the head more than 25 cm outside the feet, the whole body tilted
 as one piece. Some may lean on furniture; most cannot stand like that, which fits drift in inertial capture. These frames are in the training set. A
@@ -525,3 +525,50 @@ Purpose: points for S's accuracy/cost choice, and a cheap test of two training c
 
 **Judge on** cmu_val and S's tracked recordings, not xsens_val (tilted itself). **Stop:** 4 hours wall clock or 03:00.
 Limits known now: one seed each; the full model had 15,000 + 10,000 steps, a different start and a GPU; S's recordings are 8 minutes of one person.
+
+**Correction (2026-12-25).** 2 of S's 49 tracked clips have a broken head track (it jumps; third difference 123 and 1,709 against under 1 for the rest). They
+were in the first table. Without them 7.6 minutes remain with no walking in them (standing, small shifts, 97 low frames): every "walking" number on S's tracked recordings was tracking
+fault and is withdrawn. The two rows above are recomputed. `cost_curve.py` now skips such clips and refuses a missing checkpoint (it had scored Basis under that name).
+
+**Result** (same scorer, same foot controller; plain Basis uses its own feet). Times are p50 of the network arithmetic in a single-thread C program on one
+Cortex-A720 of the Steam Frame, run flat out, not in a VR app. The same program takes 1.08 ms for the full size on sayu, where ONNX Runtime takes 1.19.
+
+| body | checkpoint step | ms, Frame | whole body cm | upper cm | step landing, walking, cm | step F1, walking | false swings /min | jitter trunk / legs | S's tracked feet cm |
+|---|---|---|---|---|---|---|---|---|---|
+| real person | | | 0 | 0 | 0 | 1 | 0 | 6.0 / 9.2 | 0 |
+| current (256x3x2) | 10,500 + 9,000 | 4.6 | 11.9 | 6.1 | 22.9 | 0.55 | 4.1 | 6.4 / 7.7 | 15.4 |
+| 128x2x2 | 11,679 | 0.54 | 12.4 | 6.5 | 25.3 | 0.53 | 5.5 | 6.8 / 8.2 | 15.7 |
+| 128x1x1 | 14,000 | 0.20 | 13.0 | 7.3 | 27.6 | 0.54 | 6.0 | 6.5 / 8.1 | 18.4 |
+| 128x1x1, no skeleton flag | 13,000 | 0.20 | 12.7 | 6.7 | 27.2 | 0.52 | 7.1 | 6.6 / 8.4 | 16.1 |
+| same, no tilted frames | 10,000 | 0.20 | 12.9 | 7.0 | 28.8 | 0.51 | 7.1 | 6.7 / 8.1 | 16.5 |
+| 64x1x1 | 17,000 | 0.057 | 12.7 | 7.1 | 27.6 | 0.51 | 7.7 | 7.0 / 8.3 | 15.3 |
+| 32x1x1 | 19,000 | 0.022 | 13.1 | 7.5 | 27.8 | 0.49 | 8.1 | 7.2 / 8.5 | 16.2 |
+| Basis upper body + our steps |  | ~0.01 (estimate) | 16.9 | 11.1 | 29.1 | 0.48 | 15.9 | 5.8 / 8.8 | 18.5 |
+| Basis |  | ~0.01 (estimate) | 17.8 | 11.1 | 36.3 | 0.54 | 13.8 | 5.8 / 7.1 | 18.1 |
+
+* **Size:** average foot error rises by 2 cm, as expected, but walking steps land 2 to 5 cm worse and false swings up to double. So size does matter for steps, less for the body.
+  On cmu_val every network beats both classical bodies; on S's tracked feet the flagged 128x1x1 does not (18.4 against 18.1).
+* **Time through ONNX Runtime:** its overhead hides most of the gain. On one sayu core 32x1x1 takes 0.14 ms and the full size 0.78, so 5 times and not 200. Reaching the
+  times in the table needs a small hand-written forward pass. ONNX Runtime was not run on the Frame.
+* **Skeleton flag:** nothing found in its favour: S's tracked feet are 2.3 cm better without it. One seed each, so exploratory.
+* **Tilted frames:** no gain (16.5 against 16.1 on S's feet; level with its twin on cmu_val at equal steps up to 9,000). Cut short at about 10,500 steps. The option stays off.
+* **Limits:** one seed each. The table shows the best checkpoint of each run, picked partly on 48 clips that are also in the scored cmu_val set.
+* **Basis** gets the measured height, arm length and floor but not the other bone lengths, and it puts its head joint at the headset (0.6 cm of its whole-body error). Its hybrid
+  is a baseline built here, not a published method. The classical times are not measured: only the Python version was (0.16 ms on sayu).
+* **Published methods:** none are comparable (AMASS recordings, 22 joints, other skeleton), so none are in the table.
+* **Shoe drawing:** with the ankle still and only its height rising, the toe slides back up to 9 cm. The mirror's shoe is a drawing aid, not a planted toe.
+
+### Next change, written before any work on it (2026-12-25): predict the next footstep
+
+**Why:** a 200-fold range of arithmetic moves the landing error only from 28 to 23 cm. The network is trained on where the feet are now; the controller then chases that
+moving guess through a swing. Nothing is trained on where or when the next step lands.
+**Change:** one extra output per foot, the next landing point (relative to the head, in the heading frame) and the time until it. The controller swings to that point.
+No skeleton flag. Elbow, wrist, hand, floor and crouch code stay as they are.
+**First, without training:** give the controller the true landing points, once with the scorer's own step ends and once with the ones the contact labels give (they differ:
+of 1,989 walking steps, 110 have no later contact and 426 have one over 0.2 s away). If the first does not bring landing below 12 cm the controller is at fault; if only the second fails, the labels are.
+**Cheap test:** 128x2x2 with and without the new output, both without the flag, two seeds, equal steps, about 4 hours each on CPU.
+**Full size, only if that passes:** about 35 minutes of GPU, going by `r5_robo`'s 1,911 s for its second stage; twice that from scratch.
+**Bar, cmu_val walking, on clips never used to pick a checkpoint:** landing 18.5 cm or less, and at least 3 cm better on the steps both versions match; share of real steps matched and step F1 no lower
+than now (F1 0.55); steps 1.0 to 1.25x real (now 1.27); head no more than 8.3 cm ahead of the feet at step start (now 7.8). All of cmu_val: whole body 12.1, upper body 6.3 cm, false swings 4.1/min or less.
+S's tracked feet 15.9 cm or less. S then judges clips.
+**Stop:** if the cheap test, over both seeds, improves landing on shared steps by less than 2 cm, the direction ends there.

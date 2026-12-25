@@ -1140,6 +1140,8 @@ def train(args) -> int:
     W["contact"] = args.contact_w
     torch.manual_seed(args.seed)
     robo = bool(args.robo_frac)
+    if args.drop_tilted and not args.gt_mask:
+        raise SystemExit("--drop-tilted works through the frame mask: add --gt-mask")
     tr = Store(("train", "robo_train") if robo else "train", dev, drop_tilted=args.drop_tilted)
     print(f"usable training frames {tr.valid.float().mean().item():.3f}", flush=True)
     va = Store(("val", "robo_val") if robo else "val", dev)

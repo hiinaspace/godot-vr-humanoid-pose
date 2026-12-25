@@ -36,7 +36,6 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import inspect
 import json
 from collections import Counter
 from pathlib import Path
@@ -69,15 +68,9 @@ def load_checkpoint(path: Path):
     T.L = int(  # ty:ignore[invalid-assignment]
         cfg.get("window", 40)
     )  # train.py's module-global window (set_window() in Round 3)
-    cls = T.MODELS[cfg["model"]]
     sd = ck["model"]
     nout = int(sd["head.2.weight"].shape[0])
-    kwargs = {}
-    if "nout" in inspect.signature(cls.__init__).parameters:
-        kwargs["nout"] = nout
-    elif nout != T.OUT:
-        raise ValueError(f"checkpoint has {nout} outputs but this train.py has no `nout` argument")
-    model = cls(**kwargs)
+    model = T.build_model(cfg | {"contact_loss": nout != T.OUT})
     model.load_state_dict(sd)
     return model.eval(), cfg, ck, nout
 
