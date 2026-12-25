@@ -511,3 +511,17 @@ retrain should mask them.
 **Shoulders:** relative to the chest the shown shoulders are 2.5 cm (cmu_val) and 1.3 cm (xsens_val) off. On Xsens they follow real shrugs with correlation 0.66 and
 forward reaches with 0.37; in most CMU clips the real ones do not move at all, so they teach nothing. The mirror now draws collarbones and a spine line, and
 shoes turn around their toes when the heel lifts.
+
+### Small networks and two data changes (written before they started, 2026-12-24 21:50)
+
+Purpose: points for S's accuracy/cost choice, and a cheap test of two training changes. All train from scratch on the cluster's CPUs, same settings and data mix as `r5_robo`
+(35 % Xsens / 35 % CMU / 30 % RoboMoCap frames, contact and motion losses, streaming), lr 3e-4, 20,000 steps (128x2x2: 15,000), seed 0. Size = width x transformer layers x blocks.
+
+* `s_128x2x2`, `s_128x1x1`, `s_64x1x1`, `s_32x1x1`: the size curve. **Expect** foot error to rise by under 2 cm down to 64x1x1, because three points hold little
+  about the legs whatever the size.
+* `n_128x1x1`: 128x1x1 without the skeleton flag. **Expect** S's tracked feet within 1 cm of the flagged one with the right flag, so the input a headset cannot know can go.
+* `t_128x1x1`: also without loss on tilted Xsens frames (`--drop-tilted`). **Expect** the network's own feet to move under the head: on S's recordings foot error at least 1 cm lower than `n_128x1x1`,
+  no worse on cmu_val. If not, the tilted frames do not matter and the option goes.
+
+**Judge on** cmu_val and S's tracked recordings, not xsens_val (tilted itself). **Stop:** 4 hours wall clock or 03:00.
+Limits known now: one seed each; the full model had 15,000 + 10,000 steps, a different start and a GPU; S's recordings are 8 minutes of one person.

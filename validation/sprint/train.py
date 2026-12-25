@@ -221,10 +221,25 @@ def load_tables(names, data: Path) -> dict:
     return {k: np.concatenate([t[k] for t in ts]) for k in ts[0]}
 
 
+def tilted(pos: np.ndarray, height: float) -> np.ndarray:
+    """[T] frames in which the whole body leans like nobody can: over 2 s the head averages more than
+    22 cm outside the line between the ankles although it is at standing height (ROUNDS.md Round 6)."""
+    a, b, h = (pos[:, C.J[n]][:, [0, 2]] for n in ("left_foot", "right_foot", "head"))
+    d = b - a
+    u = np.clip(np.sum((h - a) * d, -1) / np.maximum(np.sum(d * d, -1), 1e-9), 0, 1)
+    lean = np.linalg.norm(h - a - u[:, None] * d, axis=-1)
+    n = min(int(2 * C.FPS), len(lean))
+    total = np.convolve(lean, np.ones(n), "same") / np.convolve(
+        np.ones(len(lean)), np.ones(n), "same"
+    )
+    tall = pos[:, C.J["head"], 1] - pos[:, FEET, 1].min(1) > 0.9 * height
+    return tall & (total > 0.22)
+
+
 class Store:
     """Preprocessed set(s) resident on the GPU, plus window sampling."""
 
-    def __init__(self, name: str | tuple[str, ...], dev: str, data: Path = DATA):
+    def __init__(self, name: str | tuple[str, ...], dev: str, data: Path = DATA, drop_tilted=False):
         names = (name,) if isinstance(name, str) else name
         t = load_tables(names, data)
         self.src = torch.tensor(t["src"])
@@ -257,6 +272,10 @@ class Store:
         valid = np.concatenate(
             [O3.valid_mask(pos_np[a : a + n]) for a, n in zip(start, length, strict=True)]
         )
+        if drop_tilted:  # Xsens only: inertial drift tilts the body as one piece
+            for c in np.where(t["src"] == 1)[0]:
+                a, b = start[c], start[c] + length[c]
+                valid[a:b] &= ~tilted(pos_np[a:b], float(t["calib"][c][0]))
         self.valid = torch.from_numpy(valid).to(
             dev
         )  # oracle-v3 GT-validity (loss / selection mask)
@@ -633,7 +652,11 @@ def decode(out: torch.Tensor):
 
 
 def build_model(cfg: dict) -> nn.Module:
-    return MODELS[cfg["model"]](nout=OUT + (NC if cfg.get("contact_loss") else 0))
+    size = {}
+    if cfg.get("size", "full") != "full":
+        d, layers, blocks = map(int, cfg["size"].split("x"))
+        size = dict(d=d, layers=layers, blocks=blocks, ff=2 * d, heads=4)
+    return MODELS[cfg["model"]](nout=OUT + (NC if cfg.get("contact_loss") else 0), **size)
 
 
 def fk_torch(rot6: torch.Tensor, hips: torch.Tensor, lengths: torch.Tensor) -> torch.Tensor:
@@ -1117,7 +1140,8 @@ def train(args) -> int:
     W["contact"] = args.contact_w
     torch.manual_seed(args.seed)
     robo = bool(args.robo_frac)
-    tr = Store(("train", "robo_train") if robo else "train", dev)
+    tr = Store(("train", "robo_train") if robo else "train", dev, drop_tilted=args.drop_tilted)
+    print(f"usable training frames {tr.valid.float().mean().item():.3f}", flush=True)
     va = Store(("val", "robo_val") if robo else "val", dev)
     cfg = dict(vars(args), skel=not args.no_skel)
     model = build_model(cfg).to(dev)
@@ -1393,6 +1417,8 @@ def main(argv=None) -> int:
     t = sub.add_parser("train")
     t.add_argument("--run", required=True)
     t.add_argument("--model", choices=sorted(MODELS), default="hmdposer")
+    t.add_argument("--drop-tilted", action="store_true", help="no loss on impossibly leaning Xsens")
+    t.add_argument("--size", default="full", help="hmdposer width x layers x blocks, e.g. 64x1x1")
     t.add_argument("--steps", type=int, default=60000)
     t.add_argument("--bs", type=int, default=256)
     t.add_argument("--lr", type=float, default=3e-4)
