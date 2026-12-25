@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import socket
 import struct
+import sys
 import time
 from threading import Event, Thread
 from typing import cast
@@ -165,7 +166,11 @@ def test_tcp_recorder_flushes_after_abrupt_client_disconnect(tmp_path) -> None:
         payload = json.dumps(_frame_message(frame_index=0, timestamp_seconds=0.0)) + "\n"
         client.sendall(payload.encode())
         time.sleep(0.05)
-        client.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("hh", 1, 0))
+        client.setsockopt(
+            socket.SOL_SOCKET,
+            socket.SO_LINGER,
+            struct.pack("hh" if sys.platform == "win32" else "ii", 1, 0),
+        )
 
     thread.join(timeout=5.0)
 
