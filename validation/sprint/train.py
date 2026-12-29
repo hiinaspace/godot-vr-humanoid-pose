@@ -30,6 +30,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 from torch import nn
+from torch.utils.checkpoint import checkpoint
 
 from validation.sprint import conventions as C
 from validation.sprint import oracle as O
@@ -669,6 +670,8 @@ class HMDPoser(nn.Module):
                     if n.startswith("weight"):
                         nn.init.orthogonal_(p)
 
+    low_mem = False  # recompute the spatial layers in the backward pass: same result, less memory
+
     def forward(self, feats: torch.Tensor, static: torch.Tensor) -> torch.Tensor:
         return self.forward_stream(feats, static)[0]
 
@@ -693,7 +696,12 @@ class HMDPoser(nn.Module):
                 outs.append(o)
                 st_b.append(hc)
             new.append(st_b)
-            x = sp(torch.stack(outs, 2).reshape(b * t, NT + 1, -1)).reshape(b, t, NT + 1, -1)
+            x = torch.stack(outs, 2).reshape(b * t, NT + 1, -1)
+            if self.training and self.low_mem:
+                x = checkpoint(sp, x, use_reentrant=False)
+            else:
+                x = sp(x)
+            x = x.reshape(b, t, NT + 1, -1)
         return self.head(x.reshape(b, t, -1)), new
 
 
@@ -1252,6 +1260,8 @@ def train(args) -> int:
     va = Store(("val", "robo_val") if robo else "val", dev)
     cfg = dict(vars(args), skel=not args.no_skel)
     model = build_model(cfg).to(dev)
+    if args.low_mem:
+        model.low_mem = True  # ty:ignore[unresolved-attribute]
     if args.init:
         old = torch.load(args.init, map_location=dev, weights_only=False)["model"]
         for k, new in model.state_dict().items():  # outputs the old model lacks start untrained
@@ -1551,6 +1561,7 @@ def main(argv=None) -> int:
     t.add_argument("--time-min", type=float, default=110.0)
     t.add_argument("--seed", type=int, default=0)
     t.add_argument("--bf16", action="store_true")
+    t.add_argument("--low-mem", action="store_true", help="hmdposer: slower, same result")
     t.add_argument("--no-wrist-aug", action="store_true")
     t.add_argument("--no-skel", action="store_true", help="drop the skeleton-id input")
     t.add_argument("--contact-loss", action="store_true", help="contact head + foot-velocity loss")
