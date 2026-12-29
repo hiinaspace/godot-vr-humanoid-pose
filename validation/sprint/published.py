@@ -369,7 +369,7 @@ COLS = ("as22", "all14", "upper6", "lower5", "MPJRE", "MPJVE")
 
 
 def score(args) -> None:
-    dev = "cuda"
+    dev = args.dev
     t, a = load(args.data, "val")
     res = {}
     model: Any
@@ -437,6 +437,7 @@ def main() -> None:
     b.add_argument("--ckpt", nargs="*", default=[])
     b.add_argument("--ours", nargs="*", default=[])
     b.add_argument("--json", type=Path)
+    b.add_argument("--dev", default="cuda")
     a = ap.parse_args()
     LIT.mkdir(parents=True, exist_ok=True)
     {"build": build, "train": train, "score": score, "export": export}[a.cmd](a)
