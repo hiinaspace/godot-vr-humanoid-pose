@@ -120,6 +120,7 @@ class FootController:
         self.reset()
 
     def reset(self):
+        self.plan: list | None = None
         self.feet = [_Foot(), _Foot()]
         self.body = STAND
         self.prev: tuple[list, float] | None = None
@@ -193,7 +194,7 @@ class FootController:
                 continue
             if ft.mode == FREE:  # back on the feet: plant where the foot is, or step down
                 if ft.p[1] > gy + 0.03:
-                    self._swing(ft, feet[k], speed)
+                    self._swing(ft, feet[k], speed, k)
                 else:
                     ft.mode, ft.t = PLANTED, 0.0
             if ft.mode == PLANTED:
@@ -205,7 +206,9 @@ class FootController:
                     want[k] = e / lim
                 if d > c.reach * leg and e > 0.03:
                     want[k] = max(want[k], 1.0) + (d / leg - c.reach) * 20.0
-        if c.xcom_margin and self.body == STAND and not any(want):
+        if self.plan is not None and self.body == STAND and self.plan[0][2] is not None:
+            self._planned(want)
+        elif c.xcom_margin and self.body == STAND and not any(want):
             self._balance(want, feet, com)
         for k in sorted((0, 1), key=lambda i: -want[i]):
             if want[k] <= 0:
@@ -213,8 +216,9 @@ class FootController:
             other = self.feet[1 - k]
             ok = other.mode == PLANTED and other.t >= c.min_stance
             far = math.dist(hips, self.feet[k].p) > c.reach_hard * leg
-            if ok or far or speed > c.double_swing_speed:
-                self._swing(self.feet[k], feet[k], speed)
+            timed = self.plan is not None and self.plan[k][2] is not None
+            if ok or far or speed > c.double_swing_speed or timed:
+                self._swing(self.feet[k], feet[k], speed, k)
 
         out = []
         for k in (0, 1):
@@ -223,7 +227,7 @@ class FootController:
                 ft.p[1] += (gy - ft.p[1]) * dt / (dt + c.settle_tau)
             elif ft.mode == SWING:
                 u = min(1.0, ft.t / ft.dur)
-                g = self._landing(m, ft.dur - min(ft.t, ft.dur))
+                g = self._landing(m, ft.dur - min(ft.t, ft.dur), k)
                 w = _smooth(u)
                 d = math.hypot(g[0] - ft.start[0], g[1] - ft.start[2])
                 lift = min(c.lift_max, c.lift_base + c.lift_per_m * d)
@@ -252,8 +256,8 @@ class FootController:
         if out <= c.xcom_margin:
             return
         gain = []
-        for ft, m in zip(self.feet, feet, strict=True):
-            g = self._landing(m, 0.3)
+        for i, (ft, m) in enumerate(zip(self.feet, feet, strict=True)):
+            g = self._landing(m, 0.3, i)
             gain.append(math.hypot(g[0] - ft.p[0], g[1] - ft.p[2]))
         lead = c.phase_gain * (
             b.contact - a.contact
@@ -262,20 +266,37 @@ class FootController:
         if gain[k] > c.min_step:
             want[k] = out / c.xcom_margin
 
-    def _swing(self, ft, m, speed):
+    def _planned(self, want):
+        """Steps from ``plan``: per foot (x, z, seconds until it lands). The plan alone lifts feet.
+
+        Entries may also be (None, None, None): no news, the rules above and ``_landing`` apply."""
+        c, plan = self.cfg, self.plan or []
+        for k, ft in enumerate(self.feet):
+            x, z, left = plan[k]
+            if ft.mode != PLANTED:
+                continue
+            d = math.hypot(x - ft.p[0], z - ft.p[2])
+            dur = min(c.swing_max, c.swing_base + c.swing_per_m * d)
+            want[k] = 1.0 if d > 0.05 and left <= dur else 0.0
+
+    def _swing(self, ft, m, speed, k):
         c = self.cfg
-        g = self._landing(m, 0.3)
+        g = self._landing(m, 0.3, k)
         d = math.hypot(g[0] - ft.p[0], g[1] - ft.p[2])
         ft.mode, ft.t, ft.start = SWING, 0.0, list(ft.p)
         ft.dur = min(c.swing_max, c.swing_base + c.swing_per_m * d)
         if speed > 1.0:
             ft.dur = max(0.18, ft.dur / speed**0.5)
         ft.dur = max(ft.dur, 1.875 * d / c.swing_vmax)
+        if self.plan is not None and self.plan[k][2] is not None and self.plan[k][2] < 5.0:
+            ft.dur = max(self.plan[k][2], 0.12)
 
-    def _landing(self, m, left):
+    def _landing(self, m, left, k):
         c = self.cfg
-        k = c.lead * (left + 0.5 * c.stance_time)
-        return (m[0] + k * self.vel[0], m[2] + k * self.vel[2])
+        if self.plan is not None and self.plan[k][0] is not None:
+            return self.plan[k][:2]
+        t = c.lead * (left + 0.5 * c.stance_time)
+        return (m[0] + t * self.vel[0], m[2] + t * self.vel[2])
 
     def _free(self, ft, m, dt):
         c = self.cfg
@@ -467,7 +488,17 @@ def aim(rot, joint, parent_pos, new_pos):
 
 
 def run_clip(
-    local, root, lengths, contact, floor, stand_head, cfg=None, hands=None, valid=None, trace=None
+    local,
+    root,
+    lengths,
+    contact,
+    floor,
+    stand_head,
+    cfg=None,
+    hands=None,
+    valid=None,
+    trace=None,
+    plan=None,
 ):
     """Offline driver: the live per-frame code in a loop. Returns new local rotations [T,NJ,4]."""
     glob = C.global_rotations(local).copy()
@@ -479,6 +510,8 @@ def run_clip(
     par, new = {}, {}
     for t in range(len(P)):
         ok = valid[t] if valid is not None else (1, 1)
+        if plan is not None:
+            bp.ctl.plan = plan[t]
         res = bp.tick(P[t], ct[t], fw[t], H[t] if H else None, ok)
         for j, (a, b) in res.items():
             par.setdefault(j, np.full((len(P), 3), np.nan))[t] = a

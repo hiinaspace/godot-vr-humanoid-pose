@@ -43,6 +43,8 @@ REPORTS = S.REPO / "validation/reports/sprint-2026-10"
 L = 40  # causal window (frames); per-run via cfg["window"] -> set_window()
 NT = 5  # tokens: head, lhand, rhand, lhand-in-head, rhand-in-head
 OUT = C.NJ * 6 + 3
+NS = 8  # --step-loss, after the contact logits: per foot (logit, x, z, seconds), see step_labels
+STEP_HORIZON = 1.0  # s
 NC = 2  # contact logits (left foot, right foot), appended after the pose outputs when enabled
 FEET = [C.J["left_foot"], C.J["right_foot"]]
 CONTACT_H, CONTACT_V = 0.05, 0.10  # perceptual-memo contact rule (same constants as oracle_v2)
@@ -208,6 +210,42 @@ def contact_labels(pos: np.ndarray, start, length, height=None) -> np.ndarray:
     return out
 
 
+def step_labels(pos: np.ndarray, start, length) -> np.ndarray:
+    """[N,2,4] per foot: 1 if a step (feet_eval.step_spans) lands within STEP_HORIZON, its landing
+    point (world x, z) and the seconds until then; zeros otherwise. A label: it reads the future."""
+    from validation.sprint import feet_eval as FE
+
+    out = np.zeros((len(pos), 2, 4), np.float32)
+    for s0, n in zip(start, length, strict=True):
+        f = pos[s0 : s0 + n][:, FEET].astype(np.float64)
+        if n < 12:
+            continue
+        for k, spans in enumerate(FE.step_spans(f)):
+            last = 0
+            for _, e in spans:
+                t = np.arange(max(last, e - int(STEP_HORIZON * C.FPS)), e + 1)
+                out[s0 + t, k, 0] = 1.0
+                out[s0 + t, k, 1:3] = f[e, k, [0, 2]]
+                out[s0 + t, k, 3] = (e - t) / C.FPS
+                last = e + 1
+    return out
+
+
+def step_loss(out, lab, Q, origin, m):
+    """out [B,T,8], lab [B,T,2,4]: BCE on "a step is coming" plus L1 on where and when it lands.
+    The point is relative to the head on the floor, in the heading frame, like every other target."""
+    o = out.reshape(*out.shape[:-1], 2, 4)
+    p = torch.stack([lab[..., 1], torch.zeros_like(lab[..., 1]), lab[..., 2]], -1)
+    p = torch.einsum("btij,btkj->btki", Q, p - origin[:, :, None] * p.new_tensor([1.0, 0, 1.0]))
+    on = lab[..., 0] * m[..., None]
+    n = on.sum().clamp(min=1.0)
+    return dict(
+        step=_mm(F.binary_cross_entropy_with_logits(o[..., 0], lab[..., 0], reduction="none"), m),
+        where=((o[..., 1:3] - p[..., [0, 2]]).abs().sum(-1) * on).sum() / n,
+        when=((o[..., 3] - lab[..., 3]).abs() * on).sum() / n,
+    )
+
+
 SOURCES = ("cmu", "xsens", "robo")  # training sources; robo clips carry the xsens skeleton id
 
 
@@ -239,7 +277,14 @@ def tilted(pos: np.ndarray, height: float) -> np.ndarray:
 class Store:
     """Preprocessed set(s) resident on the GPU, plus window sampling."""
 
-    def __init__(self, name: str | tuple[str, ...], dev: str, data: Path = DATA, drop_tilted=False):
+    def __init__(
+        self,
+        name: str | tuple[str, ...],
+        dev: str,
+        data: Path = DATA,
+        drop_tilted=False,
+        steps=False,
+    ):
         names = (name,) if isinstance(name, str) else name
         t = load_tables(names, data)
         self.src = torch.tensor(t["src"])
@@ -285,6 +330,10 @@ class Store:
         self.contact = torch.from_numpy(
             contact_labels(self.pos.cpu().numpy(), start, length, high)
         ).to(dev)
+
+        self.steps = None
+        if steps:
+            self.steps = torch.from_numpy(step_labels(pos_np, start, length)).to(dev)
 
     def sample_source(self, bs: int, src: int, gen: torch.Generator) -> torch.Tensor:
         """Uniform frames of one source."""
@@ -656,7 +705,10 @@ def build_model(cfg: dict) -> nn.Module:
     if cfg.get("size", "full") != "full":
         d, layers, blocks = map(int, cfg["size"].split("x"))
         size = dict(d=d, layers=layers, blocks=blocks, ff=2 * d, heads=4)
-    return MODELS[cfg["model"]](nout=OUT + (NC if cfg.get("contact_loss") else 0), **size)
+    return MODELS[cfg["model"]](
+        nout=OUT + (NC if cfg.get("contact_loss") else 0) + (NS if cfg.get("step_loss") else 0),
+        **size,
+    )
 
 
 def fk_torch(rot6: torch.Tensor, hips: torch.Tensor, lengths: torch.Tensor) -> torch.Tensor:
@@ -678,6 +730,7 @@ ACC_W, CONS_W = (
     200.0,
     100.0,
 )  # jitter terms (--jit-loss): within-window acceleration, last-output consistency
+STEP_W = dict(step=0.5, where=2.0, when=1.0)  # --step-loss
 SKATE_W = 20.0  # weight on the foot-velocity-at-contact term (m/frame units), --skate-w
 
 
@@ -715,7 +768,7 @@ def loss_fn(
     )
     if ct is not None and out.shape[-1] > OUT:
         terms["contact"] = _mm(
-            F.binary_cross_entropy_with_logits(out[..., OUT:], ct, reduction="none"), m1
+            F.binary_cross_entropy_with_logits(out[..., OUT : OUT + NC], ct, reduction="none"), m1
         )
         v = (pv[:, 1:, FEET] - pv[:, :-1, FEET])[..., [0, 2]]
         mc = ct[:, 1:] * ct[:, :-1]
@@ -1035,7 +1088,7 @@ class ModelPredictor:
     def _predict_stream(self, x, st, mask, bs=1024):
         """x [T+1,24] (first frame duplicated as the 'previous' frame). Stateful chunked inference; the
         result equals stepping frame by frame (the LSTM state is carried across chunks)."""
-        rots, roots, cts, state = [], [], [], None
+        rots, roots, cts, plans, state = [], [], [], [], None
         for a in range(0, len(x) - 1, bs):
             raw = x[a : min(len(x), a + bs + 1)][None]
             feats, Q, origin, head_pc = make_feats_stream(raw)
@@ -1045,7 +1098,16 @@ class ModelPredictor:
             out = out.float()[0]
             Q, origin, head_pc = Q[0], origin[0], head_pc[0]
             if out.shape[-1] > OUT:
-                cts.append(torch.sigmoid(out[:, OUT:]).cpu().numpy())
+                cts.append(torch.sigmoid(out[:, OUT : OUT + NC]).cpu().numpy())
+            if out.shape[-1] == OUT + NC + NS:
+                o = out[:, OUT + NC :].reshape(-1, 2, 4)
+                p = torch.stack([o[..., 1], torch.zeros_like(o[..., 1]), o[..., 2]], -1)
+                p = torch.einsum("tji,tkj->tki", Q, p) + origin[:, None]
+                plans.append(
+                    torch.stack([torch.sigmoid(o[..., 0]), p[..., 0], p[..., 2], o[..., 3]], -1)
+                    .cpu()
+                    .numpy()
+                )
             rot6, hr = decode(out)
             m = sixd2mat(rot6)  # [n,NJ,3,3] canonical frame of each frame
             m = torch.cat([(Q.transpose(-1, -2) @ m[:, 0])[:, None], m[:, 1:]], 1)
@@ -1053,6 +1115,7 @@ class ModelPredictor:
             rots.append(mat2quat(m).double().cpu().numpy())
             roots.append(hips.double().cpu().numpy())
         self.last_contact = np.concatenate(cts) if cts else None
+        self.last_plan = np.concatenate(plans) if plans else None  # [T,2,(p, x, z, s)] world
         return O2.CanonPrediction(rotations=np.concatenate(rots), root_pos=np.concatenate(roots))
 
     @torch.no_grad()
@@ -1077,7 +1140,7 @@ class ModelPredictor:
             out = self.model(feats, st.expand(len(t), -1))[:, -1:].float()
             rot6, hr = decode(out)
             if out.shape[-1] > OUT:
-                cts.append(torch.sigmoid(out[:, 0, OUT:]).cpu().numpy())
+                cts.append(torch.sigmoid(out[:, 0, OUT : OUT + NC]).cpu().numpy())
             m = sixd2mat(rot6[:, 0])  # [n,NJ,3,3] canonical frame
             m = torch.cat([(Q.transpose(-1, -2) @ m[:, 0])[:, None], m[:, 1:]], 1)  # root -> world
             hips = (Q.transpose(-1, -2) @ (head_pc[:, -1] + hr[:, 0])[..., None]).squeeze(
@@ -1140,9 +1203,16 @@ def train(args) -> int:
     W["contact"] = args.contact_w
     torch.manual_seed(args.seed)
     robo = bool(args.robo_frac)
+    if args.step_loss and not (args.streaming and args.contact_loss):
+        raise SystemExit("--step-loss needs --streaming and --contact-loss")
     if args.drop_tilted and not args.gt_mask:
         raise SystemExit("--drop-tilted works through the frame mask: add --gt-mask")
-    tr = Store(("train", "robo_train") if robo else "train", dev, drop_tilted=args.drop_tilted)
+    tr = Store(
+        ("train", "robo_train") if robo else "train",
+        dev,
+        drop_tilted=args.drop_tilted,
+        steps=args.step_loss,
+    )
     print(f"usable training frames {tr.valid.float().mean().item():.3f}", flush=True)
     va = Store(("val", "robo_val") if robo else "val", dev)
     cfg = dict(vars(args), skel=not args.no_skel)
@@ -1246,6 +1316,10 @@ def train(args) -> int:
                 m,
                 World(Q, origin, pw),
             )
+            if tr.steps is not None:
+                more = step_loss(out.float()[..., OUT + NC :], tr.steps[idx[:, 1:]], Q, origin, m)
+                terms |= more
+                loss = loss + sum(STEP_W[k] * v for k, v in more.items())
             opt.zero_grad(set_to_none=True)
             loss.backward()
             nn.utils.clip_grad_norm_(model.parameters(), 1.0)
@@ -1419,6 +1493,9 @@ def main(argv=None) -> int:
     t = sub.add_parser("train")
     t.add_argument("--run", required=True)
     t.add_argument("--model", choices=sorted(MODELS), default="hmdposer")
+    t.add_argument(
+        "--step-loss", action="store_true", help="also predict where and when each foot lands next"
+    )
     t.add_argument("--drop-tilted", action="store_true", help="no loss on impossibly leaning Xsens")
     t.add_argument("--size", default="full", help="hmdposer width x layers x blocks, e.g. 64x1x1")
     t.add_argument("--steps", type=int, default=60000)
