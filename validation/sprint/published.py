@@ -156,6 +156,52 @@ def features(inp: torch.Tensor) -> torch.Tensor:
     return torch.cat([q.flatten(1) for q in (T.sixd(m), T.sixd(dm), p, dp)], -1)
 
 
+def turn_wrists(x, quats, on, gen):
+    """The drifting random hand rotation our own training uses (train.wrist_aug), on windows
+    [B,W,54] whose hand quaternions (one frame longer) are ``quats`` [B,W+1,8].
+    Only where ``on``."""
+    b, w = x.shape[:2]
+    turn = T.wrist_aug(b, w + 1, x.device, gen)
+    turn = torch.where(on[:, None, None, None, None], turn, torch.eye(3, device=x.device))
+    m = T.qmat(quats.reshape(b, w + 1, 2, 4)) @ turn
+    x = x.clone()
+    x[..., 6:18] = T.sixd(m[:, 1:]).flatten(2)
+    x[..., 24:36] = T.sixd(m[:, :-1].transpose(-1, -2) @ m[:, 1:]).flatten(2)
+    return x
+
+
+def smooth(r6: np.ndarray, min_hz=3.0, beta=0.5) -> np.ndarray:
+    """Causal One-Euro filter on [T,NJ,6], per joint. The network alone shakes 2 to 3 times as much
+    as people do; this brings it to our level for about 0.1 cm."""
+    alpha = lambda hz: 1 / (1 + C.FPS / (2 * np.pi * hz))  # noqa: E731
+    y, speed = r6.copy(), 0.0
+    for t in range(1, len(y)):
+        v = C.FPS * np.linalg.norm(r6[t] - y[t - 1], axis=-1, keepdims=True)
+        speed = speed + alpha(1.0) * (v - speed)
+        y[t] = y[t - 1] + alpha(min_hz + beta * speed) * (r6[t] - y[t - 1])
+    return y
+
+
+@torch.no_grad()
+def export(args) -> None:
+    """Rewrite cached takes (feet_eval npz files) with this network's pose, for the foot scorer."""
+    model = AvatarPoser().to(args.dev).eval()
+    model.load_state_dict(torch.load(args.ckpt, map_location=args.dev)["model"])
+    args.out.mkdir(parents=True, exist_ok=True)
+    (args.out / "CACHEDIR.TAG").write_text("Signature: 8a477f597d28d172789f06886806bc55\n")
+    for f in sorted(args.raw.glob("*.npz")):
+        z = dict(np.load(f))
+        r, _ = predict(model, z["inputs"].astype(np.float32), z["lengths"], args.dev)
+        r = torch.from_numpy(smooth(r.cpu().numpy())).float()
+        head = torch.from_numpy(z["inputs"][:, :3]).float() - torch.tensor(HEAD_UP).float()
+        p = place(r, head, torch.as_tensor(z["lengths"]).float()[None])
+        z["rot"], z["root"] = T.mat2quat(T.sixd2mat(r)).numpy(), p[:, 0].numpy()
+        z["contact"] = np.ones_like(
+            z["contact"]
+        )  # it predicts none; the controller then uses speed
+        np.savez(args.out / f.name, **z)
+
+
 def place(rot6, head, lengths):
     """World joints with the head joint where the headset says it is."""
     b = len(rot6)
@@ -205,7 +251,11 @@ def train(args) -> None:
     opt = torch.optim.Adam(model.parameters(), lr=1e-4)
     sched = torch.optim.lr_scheduler.StepLR(opt, 20000, 0.5)
     gen = torch.Generator(device=dev).manual_seed(args.seed)
-    out = LIT / f"ap_{args.data}_s{args.seed}.pt"
+    out = LIT / f"ap_{args.data}{'_wa' if args.wrist_aug else ''}_s{args.seed}.pt"
+    if args.wrist_aug:
+        hands = torch.from_numpy(a["inp"][:, [10, 11, 12, 13, 17, 18, 19, 20]]).to(dev)
+        cmu = torch.from_numpy(t["src"][ok] == 0).to(dev)
+        long_span = torch.arange(-W, 1, device=dev)
     t0 = time.time()
     span = torch.arange(1 - W, 1, device=dev)
     for step in range(1, args.steps + 1):
@@ -215,8 +265,11 @@ def train(args) -> None:
             + (torch.rand(256, device=dev, generator=gen, dtype=torch.float64) * (n[c] - W)).long()
         )
         i = start[c] + end
+        xb = x[i[:, None] + span]
+        if args.wrist_aug:  # CMU's hand rotation is the forearm's and gives the elbow away
+            xb = turn_wrists(xb, hands[i[:, None] + long_span], cmu[c], gen)
         with torch.autocast("cuda", torch.bfloat16):
-            p6 = model(x[i[:, None] + span])
+            p6 = model(xb)
         p6, g6, ln = p6.float(), r6[i], lengths[clip[c]]
         zero = p6.new_zeros(256, 1, 3)
         dj = T.fk_torch(p6[:, None], zero, ln) - T.fk_torch(g6[:, None], zero, ln)
@@ -330,6 +383,12 @@ def main() -> None:
     b.add_argument("--data", choices=("paper", "person", "mix"), required=True)
     b.add_argument("--seed", type=int, default=0)
     b.add_argument("--steps", type=int, default=100000)
+    b.add_argument("--wrist-aug", action="store_true")
+    b = sub.add_parser("export")
+    b.add_argument("--ckpt", type=Path, required=True)
+    b.add_argument("--raw", type=Path, required=True)
+    b.add_argument("--out", type=Path, required=True)
+    b.add_argument("--dev", default="cuda")
     b = sub.add_parser("score")
     b.add_argument("--data", choices=("paper", "person"), required=True)
     b.add_argument("--ckpt", nargs="*", default=[])
@@ -337,7 +396,7 @@ def main() -> None:
     b.add_argument("--json", type=Path)
     a = ap.parse_args()
     LIT.mkdir(parents=True, exist_ok=True)
-    {"build": build, "train": train, "score": score}[a.cmd](a)
+    {"build": build, "train": train, "score": score, "export": export}[a.cmd](a)
 
 
 if __name__ == "__main__":
