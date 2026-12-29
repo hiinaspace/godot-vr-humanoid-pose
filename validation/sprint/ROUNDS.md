@@ -578,6 +578,7 @@ S's tracked feet 15.9 cm or less. S then judges clips.
 
 **In short.** Predicting the next footstep: no. AvatarPoser, reproduced to 4.22 cm against the paper's 4.18, is better than our network at the chest and hips and clearly worse at S's feet, so it does
 not replace it. Training our own network longer is a small gain at no run-time cost: S's feet 0.9 and 0.4 cm closer over two seeds.
+*Corrected the same day after a Fable review; what changed is under Round 9.*
 
 ### Footsteps: the answer is no
 * **Ceiling:** with the true place and time the controller lands walking steps at 0.1 cm (now 23), so the controller is not at fault.
@@ -603,8 +604,8 @@ All 2,361 train and val clips were labelled from pose sheets by Sonnet (`cmu_fit
 * **Use them for scoring:** report typical and active on their own. `fit_eval.py` does.
 
 ### AvatarPoser, reproduced
-`published.py` is a port from the paper and its MIT code; no released weights. On its own CMU lists: 4.22 cm (paper, on three AMASS sets: 4.18). People it never saw: 8.59 / 8.57 (two seeds) (paper: 8.37). Differences: CMU only, our 14 joints weighted as
-their 22, no arm IK step. **Protocol alone doubles the error**, so published numbers around 3 cm say nothing about an unseen player.
+`published.py` is a port from the paper and its MIT code; no released weights. On its own CMU lists: 4.22 cm (paper, on three AMASS sets: 4.18). People it never saw: 8.59 / 8.57 (two seeds) (paper: 8.37). Differences: the learning rate halves every 20,000 steps (theirs 60,000), CMU only, our 14 joints weighted as
+their 22, no arm IK step. **Testing on new people doubles the error** (with different test clips too), so published numbers around 3 cm say nothing about an unseen player.
 Our network on the same data and lists (12,000 steps, no wrist turns, no skeleton flag, one seed; clip means weighted as their 22 joints):
 
 | | AvatarPoser | ours |
@@ -615,7 +616,7 @@ Our network on the same data and lists (12,000 steps, no wrist turns, no skeleto
 | same, joint angle error, degrees | 14.2 / 14.0 | 16.4 |
 | same, speed error, cm/s | 42.7 / 42.5 | 32.9 |
 
-* **Most of its lead is on people it has seen:** 2.5 cm there, about 0.5 on new ones. It fits known people much harder.
+* **Not a fair table yet:** AvatarPoser had converged; ours was still improving when it stopped (validation 12.7 to 11.7 cm over the last 6,000 steps). Both of its leads are partly training length. Round 9 repeats ours three times as long.
 * Checked for a scoring mismatch on 41 paper-list clips: hands agree to 2 cm; our joint angles are about twice as far off at nearly every joint, hips 7.5 cm against 4.2. We weight angles 2 and positions 10, they weight both 1.
 
 On our training mix, with a causal One-Euro filter (3 Hz, 0.5) because it shakes 2 to 3 times as much as people do, and our foot controller. cmu_val typical and active clips, n=203; S's tracked takes, n=47 (standing and small shifts):
@@ -644,16 +645,16 @@ On our training mix, with a causal One-Euro filter (3 Hz, 0.5) because it shakes
 | | published | ours | status | what it does |
 |---|---|---|---|---|
 | test protocol | most: random 90/10 of three AMASS sets, same people in both | people held out | on purpose | theirs halves the error |
-| input frame | room (AvatarPoser), head-centred (EgoPoser) | relative to the head's place and heading | tested here | CMU hips 0.5 cm, landing 1 to 2 cm better; S's feet no better, S's hips 0.8 worse |
+| input frame | room (AvatarPoser), head-centred (EgoPoser) | relative to the head's place and heading | tested here | CMU hips 0.5 cm, landing 1 to 2 cm better; S's feet about 1.1 cm and S's hips 0.8 worse. Tested on AvatarPoser, not on ours |
 | hand rotation | used as recorded | random wrist turns on CMU | tested here | gives up 1.3 cm of elbow that would not exist in VR |
-| time | 40 to 96 frame window, run again every frame | LSTM that carries state | tested, round 3 and here | upper +1.1 cm on CMU; needs 1/40 of the arithmetic; fewer false steps |
+| time | 40 to 96 frame window, run again every frame | LSTM that carries state | tested, round 3 and here | upper +1.1 cm on CMU; needs 1/40 of the arithmetic of the same network re-reading its window; fewer false steps |
 | motion losses | none (AvatarPoser), velocity or acceleration (most later ones) | acceleration-type, strong | tested, round 3 | shaking near real; legs +1.3 cm |
 | feet | nothing (most), contact and ground losses (AvatarJLM), predicted contacts (DivaTrack), physics (QuestSim) | contact output and a separate foot controller | tested, rounds 5 and 6 | S preferred it |
 | player's proportions | often the true body shape, or a default | height and arm length with noise | tested, round 5 | |
 | skeleton flag | none | on at full size | **accidental** | the small network did better on S's feet without it (one seed) |
 | hands | near or at the controllers (MANIKIN), or left off | pulled on afterwards by IK | tested, round 3 | hand error about 0 |
 | loss weights | rotation, root and position tuned per paper | our own | angles tested here (Round 8), the rest **accidental** | angles times 5: chest unchanged |
-| training length | 100,000 steps (AvatarPoser, AvatarJLM), 400 epochs (HMD-Poser) | about 20,000 | **accidental** | 10,000 more helped, 30,000 more traded S's feet for landing (Round 8) |
+| training length | 100,000 steps of 256 frames (AvatarPoser), 400 epochs (HMD-Poser) | about 25,000 steps of 7,680 frames | **accidental** | 10,000 more helped; beyond that nothing shown (Round 8) |
 | data | AMASS, research use only | CMU, Xsens, RoboMoCap | on purpose, licences | Xsens legs 15 cm ours, 17 to 18 AvatarPoser |
 
 **Cost**, one thread on sayu: AvatarPoser 1.37 ms a frame (p99 1.74), ours 0.90 (p99 1.54). Longer training costs nothing at run time. Neither was measured on the Frame this round; ours took 4.6 ms there on 12-24.
@@ -664,10 +665,10 @@ On our training mix, with a causal One-Euro filter (3 Hz, 0.5) because it shakes
 One seed for `r7_fp0`; the bar was missed on several counts. S's takes have a reference for hips and feet only, 7.6 minutes, no walking. cmu_val has been used to choose between versions many times; the test sets were not touched. Nothing here was seen in a headset.
 
 ### Recommendation
-1. **Keep our streaming network.** AvatarPoser is about 0.5 cm closer on new people and steps on the spot 13 to 22 times a minute on S's takes; ours 1 to 2.
-2. **Use `r7_fb0` in place of `r5_robo`** if S agrees in the mirror: better in both seeds on S's feet, same cost. Not `r8_long`: better at walking, no better than now for S standing.
+1. **Keep our streaming network.** On S's takes AvatarPoser steps on the spot 13 to 22 times a minute, ours 1 to 2. It ran through a controller built around our network, so part of that may be the fit.
+2. **Use `r7_fb0` in place of `r5_robo`** if S agrees in the mirror. Both seeds are better on S's feet; expect 0.4 to 0.9 cm, since `fb0` is the better of two seeds on the takes that scored them. `r8_long` has shown nothing more.
 3. **Drop footstep prediction and the loss weight of the angles.**
-4. **Next real lever: data.** Both networks lose far more on new people than on known ones (AvatarPoser 4.2 to 8.6, ours 6.7 to 9.1), and leg error on training clips is about half that on new people. More people walking, turning and standing in a headset is worth more than another change to the network. This is a reading of the table, not a test.
+4. **Next real lever: more training data.** See the curve in Round 9.
 
 ## Round 8, set before any result (2026-12-29)
 Two guesses from the gap table, one full-size run each, compared with the plain 10,000-step continuation (`r7_fb0`, `r7_fb1`) on typical and active cmu_val clips and S's takes, with the foot controller.
@@ -681,7 +682,7 @@ Two guesses from the gap table, one full-size run each, compared with the plain 
 **`r8_rot`: fail.** Chest stays at 4.0 cm (asked for 3.6). The weight of the joint angles is not why AvatarPoser's chest is closer; the guess in the gap table was wrong. It did no harm (landing 19.6 cm, S's feet 14.7, false swings 1.3 a minute, S's hips 6.1 against 6.6 / 6.5). One seed; only landing (0.3 cm) and the hips (0.4) fall outside the two controls. `--rot-w` stays at 2.
 What is left for the chest gap: carrying memory instead of re-reading a window cost 1.06 cm in the upper body on CMU in round 3 (0.21 over all val sets), and that was a choice we made for speed. Not tested again here.
 
-**`r8_long`: passes on landing, and gives back the gain on S's feet.** 30,000 steps on from `r5_robo` in all, one seed.
+**`r8_long`: passes its mark, but the gain does not hold up.** 30,000 steps on from `r5_robo` in all, one seed.
 
 | with the foot controller | `r5_robo` (now) | +10,000 (`r7_fb0` / `r7_fb1`) | +30,000 (`r8_long`) |
 |---|---|---|---|
@@ -691,12 +692,31 @@ What is left for the chest gap: carrying memory instead of re-reading a window c
 | S's feet, cm | 15.4 | 14.6 / 15.0 | 15.3 |
 | S's false swings a minute | 1.5 | 1.7 / 1.3 | 0.8 |
 
-* Landing is 1.25 cm better than the mean of the two seeds (asked for 1). On steps shared with `r5_robo`: 4.4 cm better on the tuning half (95 % by clip 2.2 to 7.0), 2.6 on the report half (4.7 better to 0.2 worse).
-* S's feet are 0.12 cm better than `r5_robo` (0.51 better to 0.29 worse): no gain, and 0.5 cm behind the shorter runs. Upper-body error on people in training keeps falling faster than on new people.
-* So more steps on the same data now trade standing for walking. More steps alone are not the way on.
+* The mark was cleared against the mean of two seeds (1.25 cm, asked for 1). Against `r7_fb0`, which it continued, it is 0.8.
+* **The gain is all on the tuning half** (19.0 cm against 21.9). On the report half it lands at 21.3 against 21.2, with fewer real steps matched (0.81 against 0.84).
+* S's feet through the controller are 0.5 cm behind the shorter runs. The network's own feet are not: 13.7 cm against 13.4 and 13.8 (`r5_robo` 14.3). The controller adds 1.6 cm here and 1.15 for `r7_fb0`.
+* So more steps on the same data are not shown to help further, and not shown to hurt.
 
 ## Round 9, set before any result (2026-12-29): two checks an outside review asked for
 A Fable review found two conclusions above stronger than their evidence. These runs choose no setting.
 * **Our network on the paper's data, trained out** (`lit_ours_paper_long`, `lit_ours_person_long`: 36,000 steps instead of 12,000, where validation was still falling). Replaces the comparison table of Round 7 whatever it shows.
 * **Do more people help?** AvatarPoser on 25 and 50 % of the training people of the person split, two seeds, against the full set (8.59 / 8.57), scored on the same unseen people; and on as many frames as the 25 % run drawn from everyone (`--spread`).
   More people help if error falls at each doubling by more than the seeds differ. It is people and not footage if `--spread` clearly beats the 25 % run. If 50 to 100 % gains under 0.2 cm, "record more people" is dropped as the next step.
+
+### Results so far (runs paused at 11:56 for S's VR session)
+**More people help.** Clip mean on the same unseen people, 22-weighted:
+
+| training set | people | frames | error, cm |
+|---|---|---|---|
+| 25 % of the people | 22 | 351,000 | 10.40 |
+| as many frames, from everyone | 78 | 351,000 | 9.95 |
+| 50 % of the people | 44 | 905,000 | 9.66 |
+| all (two seeds) | 89 | 1,796,000 | 8.59 / 8.57 |
+
+* The last doubling still gains 1.1 cm; the mark for dropping the idea was 0.2. The curve has not flattened.
+* **People and footage both count.** Same footage from 3.5 times the people: 0.45 cm better. Five times the footage from about the same people: 1.4 cm better.
+* One seed for the reduced sets, and which people are drawn matters; the second seed is still to run. This is AvatarPoser on CMU, not our network on our mix.
+* Still to run: that seed, and our network trained out on both lists.
+
+### What the review changed
+Withdrawn: that `r8_long` trades standing for walking, that AvatarPoser mostly remembers known people, and 0.9 cm as the size of the gain. Kept on its evidence: recommendations 1 to 3. The data recommendation was a guess when written; the curve above now supports it.
