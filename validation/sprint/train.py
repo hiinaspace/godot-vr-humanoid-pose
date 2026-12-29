@@ -1238,7 +1238,13 @@ def train(args) -> int:
     cfg = dict(vars(args), skel=not args.no_skel)
     model = build_model(cfg).to(dev)
     if args.init:
-        model.load_state_dict(torch.load(args.init, map_location=dev, weights_only=False)["model"])
+        old = torch.load(args.init, map_location=dev, weights_only=False)["model"]
+        for k, new in model.state_dict().items():  # outputs the old model lacks start untrained
+            if old[k].shape != new.shape:
+                if not k.startswith("head.") or old[k].shape[1:] != new.shape[1:]:
+                    raise SystemExit(f"--init: {k} is {old[k].shape}, not {new.shape}")
+                old[k] = torch.cat([old[k], new[len(old[k]) :]])
+        model.load_state_dict(old)
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.01)
     step, best, hist = 0, (1e9, -1), []
     if (run / "last.pt").exists():
