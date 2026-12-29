@@ -36,7 +36,7 @@ from validation.sprint import oracle_v2 as O2
 from validation.sprint import rest as R
 from validation.sprint import splits as S
 
-DATA = S.REPO / ".cache/sprint/data"
+DATA = Path(os.environ.get("SPRINT_DATA", S.REPO / ".cache/sprint/data"))
 RUNS = S.REPO / ".cache/sprint/runs"
 MLFLOW_DB = S.REPO / ".cache/ml/mlflow.db"
 REPORTS = S.REPO / "validation/reports/sprint-2026-10"
