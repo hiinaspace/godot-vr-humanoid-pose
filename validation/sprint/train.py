@@ -19,6 +19,7 @@ Evaluate a checkpoint: ``python -m validation.sprint.eval --ckpt PATH --split va
 from __future__ import annotations
 
 import argparse
+import json
 import math
 import os
 import time
@@ -331,14 +332,27 @@ class Store:
             contact_labels(self.pos.cpu().numpy(), start, length, high)
         ).to(dev)
 
+        self.pool: dict[int, torch.Tensor] = {}  # frames a stream may start on, where some are out
         self.steps = None
         if steps:
             self.steps = torch.from_numpy(step_labels(pos_np, start, length)).to(dev)
 
     def sample_source(self, bs: int, src: int, gen: torch.Generator) -> torch.Tensor:
         """Uniform frames of one source."""
+        if src in self.pool:
+            pool = self.pool[src]
+            return pool[torch.randint(len(pool), (bs,), device=self.dev, generator=gen)]
         lo, hi = self.range[src]
         return torch.randint(lo, hi, (bs,), device=self.dev, generator=gen)
+
+    def drop(self, clips: set[str]) -> int:
+        """Never start a stream in these clips (``cmu/subject/clip``, mirrored copies included)."""
+        out = np.array([str(i).removesuffix("_mirror") in clips for i in self.ids])
+        keep = torch.from_numpy(~out).to(self.dev)[self.cidx]
+        for d, (lo, hi) in self.range.items():
+            if not bool(keep[lo:hi].all()):
+                self.pool[d] = lo + keep[lo:hi].nonzero()[:, 0]
+        return int(out.sum())
 
     def sample(self, bs: int, xs_frac: float, gen: torch.Generator) -> torch.Tensor:
         """Uniform end frames; ``xs_frac`` of them from Xsens, the rest from CMU."""
@@ -1214,6 +1228,12 @@ def train(args) -> int:
         steps=args.step_loss,
     )
     print(f"usable training frames {tr.valid.float().mean().item():.3f}", flush=True)
+    if args.drop_clips:
+        if not (args.streaming and args.fixed_slots):
+            raise SystemExit("--drop-clips is only wired into --streaming --fixed-slots")
+        n_out = tr.drop(set(json.loads(args.drop_clips.read_text())))
+        left = {d: len(p) for d, p in tr.pool.items()}
+        print(f"left out {n_out} clips (mirrored copies counted), frames left {left}", flush=True)
     va = Store(("val", "robo_val") if robo else "val", dev)
     cfg = dict(vars(args), skel=not args.no_skel)
     model = build_model(cfg).to(dev)
@@ -1496,6 +1516,7 @@ def main(argv=None) -> int:
     t.add_argument(
         "--step-loss", action="store_true", help="also predict where and when each foot lands next"
     )
+    t.add_argument("--drop-clips", type=Path, help="JSON list of clip ids to leave out of training")
     t.add_argument("--drop-tilted", action="store_true", help="no loss on impossibly leaning Xsens")
     t.add_argument("--size", default="full", help="hmdposer width x layers x blocks, e.g. 64x1x1")
     t.add_argument("--steps", type=int, default=60000)
