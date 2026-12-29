@@ -595,11 +595,11 @@
 },
 "cmu/07/07_12": {
 "conf": "medium",
-"fit": "typical",
+"fit": "broken",
 "legs": "yes",
 "posture": "walk",
 "validity": "suspect",
-"why": "first frame is T-pose sunk through floor, then normal walk"
+"why": "body teleports"
 },
 "cmu/08/08_01": {
 "conf": "high",
@@ -763,11 +763,11 @@
 },
 "cmu/09/09_10": {
 "conf": "medium",
-"fit": "active",
+"fit": "broken",
 "legs": "partly",
 "posture": "run",
 "validity": "suspect",
-"why": "run, but first frame is T-pose sunk under floor"
+"why": "body teleports"
 },
 "cmu/09/09_11": {
 "conf": "high",
@@ -1204,11 +1204,11 @@
 },
 "cmu/104/104_01": {
 "conf": "medium",
-"fit": "active",
+"fit": "broken",
 "legs": "partly",
 "posture": "run",
 "validity": "suspect",
-"why": "jog floating far above floor, T-pose frames"
+"why": "body teleports"
 },
 "cmu/104/104_02": {
 "conf": "high",
@@ -1340,11 +1340,11 @@
 },
 "cmu/104/104_18": {
 "conf": "low",
-"fit": "unlikely",
+"fit": "broken",
 "legs": "no",
 "posture": "walk",
 "validity": "suspect",
-"why": "floating high, flailing limbs, T-pose frames"
+"why": "body teleports"
 },
 "cmu/104/104_19": {
 "conf": "high",
@@ -1364,11 +1364,11 @@
 },
 "cmu/104/104_21": {
 "conf": "medium",
-"fit": "typical",
+"fit": "broken",
 "legs": "yes",
 "posture": "walk",
 "validity": "suspect",
-"why": "first frame T-pose below floor, then normal walking"
+"why": "body teleports"
 },
 "cmu/104/104_22": {
 "conf": "high",
@@ -1500,11 +1500,11 @@
 },
 "cmu/104/104_38": {
 "conf": "medium",
-"fit": "typical",
+"fit": "broken",
 "legs": "yes",
 "posture": "walk",
 "validity": "suspect",
-"why": "first frame T-pose sunk below floor, then normal walk"
+"why": "body teleports"
 },
 "cmu/104/104_39": {
 "conf": "high",
@@ -7566,19 +7566,19 @@
 },
 "cmu/138/138_30": {
 "conf": "medium",
-"fit": "typical",
+"fit": "broken",
 "legs": "partly",
 "posture": "walk",
 "validity": "suspect",
-"why": "gesturing walk; odd first-frame pose with leg jump"
+"why": "body teleports"
 },
 "cmu/138/138_31": {
 "conf": "low",
-"fit": "typical",
+"fit": "broken",
 "legs": "partly",
 "posture": "walk",
 "validity": "suspect",
-"why": "head sits at hip height, torso collapsed or folded while walking"
+"why": "head stuck in hips"
 },
 "cmu/138/138_32": {
 "conf": "medium",
@@ -7758,11 +7758,11 @@
 },
 "cmu/138/138_54": {
 "conf": "low",
-"fit": "typical",
+"fit": "broken",
 "legs": "partly",
 "posture": "walk",
 "validity": "suspect",
-"why": "walking floats far above floor; T-pose frame"
+"why": "body teleports"
 },
 "cmu/138/138_55": {
 "conf": "high",
@@ -9681,11 +9681,11 @@
 },
 "cmu/20/20_10": {
 "conf": "medium",
-"fit": "active",
+"fit": "broken",
 "legs": "partly",
 "posture": "walk",
 "validity": "suspect",
-"why": "whip circle; first pose sinks below floor"
+"why": "body teleports"
 },
 "cmu/20/20_11": {
 "conf": "high",
@@ -10409,11 +10409,11 @@
 },
 "cmu/28/28_01": {
 "conf": "high",
-"fit": "typical",
+"fit": "broken",
 "legs": "yes",
 "posture": "stand",
 "validity": "suspect",
-"why": "arm signals; body sunk below floor at start"
+"why": "body teleports"
 },
 "cmu/28/28_02": {
 "conf": "high",
@@ -16280,7 +16280,7 @@
 "legs": "yes",
 "posture": "stand",
 "validity": "broken",
-"why": "body floats above floor most of clip; 66 m/s jump"
+"why": "body teleports"
 },
 "cmu/79/79_78": {
 "conf": "high",
