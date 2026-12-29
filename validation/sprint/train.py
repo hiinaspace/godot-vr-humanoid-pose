@@ -275,6 +275,19 @@ def tilted(pos: np.ndarray, height: float) -> np.ndarray:
     return tall & (total > 0.22)
 
 
+class HostArray:
+    """A big array kept in main memory; indexing it copies only the asked frames to the GPU."""
+
+    def __init__(self, t: torch.Tensor):
+        self.t = t
+
+    def __getitem__(self, idx: torch.Tensor) -> torch.Tensor:
+        return self.t[idx.cpu()].to(idx.device, non_blocking=True)
+
+    def cpu(self) -> torch.Tensor:
+        return self.t
+
+
 class Store:
     """Preprocessed set(s) resident on the GPU, plus window sampling."""
 
@@ -298,10 +311,12 @@ class Store:
         self.cidx = torch.from_numpy(cidx).to(dev)
         self.cstart = torch.from_numpy(start[cidx]).to(dev)
         self.start, self.length = start, length
-        self.inp, self.rot6, self.pos = (
-            torch.cat([torch.from_numpy(np.load(data / f"{s}_{k}.npy")).to(dev) for s in names])
+        # rot6 and pos are 2.9 GB of train: on the host, so training fits next to a busy desktop
+        inp, rot6, pos = (
+            torch.cat([torch.from_numpy(np.load(data / f"{s}_{k}.npy")) for s in names])
             for k in ("inp", "rot6", "pos")
         )
+        self.inp, self.rot6, self.pos = inp.to(dev), HostArray(rot6), HostArray(pos)
         self.ds_dev, self.calib_dev = self.ds.to(dev), self.calib.to(dev)
         self.range = {}
         for d in range(len(SOURCES)):

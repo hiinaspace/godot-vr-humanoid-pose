@@ -74,6 +74,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--ours", nargs="*", default=[])
     ap.add_argument("--ap", nargs="*", default=[])
+    ap.add_argument("--dev", default="cuda")
     ap.add_argument("--json", type=Path)
     a = ap.parse_args()
     res = json.loads(a.json.read_text()) if a.json and a.json.exists() else {}
@@ -81,7 +82,7 @@ def main() -> None:
     print(f"{'run':18s}" + "".join(f"{g:>24s}" for g in GROUPS))
     for kind, ck in [("ours", r) for r in a.ours] + [("ap", r) for r in a.ap]:
         name = Path(ck).stem
-        res[name] = errors(kind, ck)
+        res[name] = errors(kind, ck, a.dev)
         cells = []
         for g in GROUPS:
             m = np.array([r[1:] for r in res[name].get(g, [])])
