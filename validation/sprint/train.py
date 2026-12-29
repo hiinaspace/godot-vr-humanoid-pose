@@ -1260,6 +1260,7 @@ def train(args) -> int:
     va = Store(("val", "robo_val") if robo else "val", dev)
     cfg = dict(vars(args), skel=not args.no_skel)
     model = build_model(cfg).to(dev)
+    W["rot"] = args.rot_w
     if args.low_mem:
         model.low_mem = True  # ty:ignore[unresolved-attribute]
     if args.init:
@@ -1566,6 +1567,7 @@ def main(argv=None) -> int:
     t.add_argument("--no-skel", action="store_true", help="drop the skeleton-id input")
     t.add_argument("--contact-loss", action="store_true", help="contact head + foot-velocity loss")
     t.add_argument("--skate-w", type=float, default=SKATE_W)
+    t.add_argument("--rot-w", type=float, default=W["rot"], help="weight of the joint angles")
     t.add_argument("--contact-w", type=float, default=1.0, help="weight of the contact BCE")
     t.add_argument("--inputs", choices=INPUT_MODES, default="full")
     t.add_argument(

@@ -572,3 +572,11 @@ of 1,989 walking steps, 110 have no later contact and 426 have one over 0.2 s aw
 than now (F1 0.55); steps 1.0 to 1.25x real (now 1.27); head no more than 8.3 cm ahead of the feet at step start (now 7.8). All of cmu_val: whole body 12.1, upper body 6.3 cm, false swings 4.1/min or less.
 S's tracked feet 15.9 cm or less. S then judges clips.
 **Stop:** if the cheap test, over both seeds, improves landing on shared steps by less than 2 cm, the direction ends there.
+
+## Round 8, set before any result (2026-12-29)
+Two guesses from the gap table, one full-size run each, compared with the plain 10,000-step continuation (`r7_fb0`, `r7_fb1`) on typical and active cmu_val clips and S's takes, with the foot controller.
+* **`r8_rot`**: joint angles weighted 10 instead of 2 (`--rot-w 10`), equal to positions as in AvatarPoser. Seed 0, otherwise as `r7_fb0`.
+  Pass: chest 3.6 cm or less (now 4.0; AvatarPoser 2.7 to 3.0), walking steps land no more than 1 cm worse and S's feet no more than 0.5 cm worse than `r7_fb0`. A pass gets a second seed before anyone uses it.
+  Fail: the loss weights are not the main reason for the chest gap.
+* **`r8_long`**: `r7_fb0` for 20,000 more steps. Pass: S's feet at least 0.5 cm or landing at least 1 cm better than the mean of the two seeds. Fail: training length is used up at about 30,000 steps.
+* Then this line of work stops whatever comes out: cmu_val has been looked at too often for a third round of tuning.
