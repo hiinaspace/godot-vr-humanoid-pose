@@ -122,6 +122,10 @@ def build(args) -> None:
 class AvatarPoser(nn.Module):
     """The official network with our joint count: 54 numbers a frame, 40 frames, last token out."""
 
+    canon = (
+        False  # not in the paper: input and root relative to the head's current place and heading
+    )
+
     def __init__(self, dim=256):
         super().__init__()
         self.linear_embedding = nn.Linear(54, dim)
@@ -170,6 +174,36 @@ def turn_wrists(x, quats, on, gen):
     return x
 
 
+def canonical(x):
+    """Windows [B,W,54] seen from the last frame's head (its x, z, heading); also that turn."""
+    b, w = x.shape[:2]
+    m = T.sixd2mat(x[..., :18].reshape(b, w, 3, 6))
+    f, u = m[:, -1, 0, :, 2], m[:, -1, 0, :, 1]  # heading as in train.make_feats_stream
+    tilt = (1 - f[:, [0, 2]].norm(dim=-1, keepdim=True) / 0.5).clamp(0, 1)
+    d = f[:, [0, 2]] - tilt * torch.sign(f[:, 1:2]) * u[:, [0, 2]]
+    th = torch.atan2(d[:, 0], d[:, 1])
+    c, s, o, z = th.cos(), th.sin(), torch.ones_like(th), torch.zeros_like(th)
+    q = torch.stack([c, z, -s, z, o, z, s, z, c], -1).reshape(b, 3, 3)
+    p, dp = x[..., 36:45].reshape(b, w, 3, 3), x[..., 45:54].reshape(b, w, 3, 3)
+    at = p[:, -1:, :1] * torch.tensor([1.0, 0.0, 1.0], device=x.device)
+    turn = lambda v: torch.einsum("bij,bwkj->bwki", q, v).flatten(2)  # noqa: E731
+    r = T.sixd(q[:, None, None] @ m).flatten(2)
+    return torch.cat([r, x[..., 18:36], turn(p - at), turn(dp)], -1), q
+
+
+def turn_root(r6, q):
+    """[B,NJ,6] with the root (global) rotation turned by q."""
+    return torch.cat([T.sixd(q @ T.sixd2mat(r6[:, 0]))[:, None], r6[:, 1:]], 1)
+
+
+def load_net(ckpt, dev) -> AvatarPoser:
+    ck = torch.load(ckpt, map_location=dev)
+    model = AvatarPoser().to(dev).eval()
+    model.load_state_dict(ck["model"])
+    model.canon = ck["args"].get("canon", False)
+    return model
+
+
 def smooth(r6: np.ndarray, min_hz=3.0, beta=0.5) -> np.ndarray:
     """Causal One-Euro filter on [T,NJ,6], per joint. The network alone shakes 2 to 3 times as much
     as people do; this brings it to our level for about 0.1 cm."""
@@ -185,8 +219,7 @@ def smooth(r6: np.ndarray, min_hz=3.0, beta=0.5) -> np.ndarray:
 @torch.no_grad()
 def export(args) -> None:
     """Rewrite cached takes (feet_eval npz files) with this network's pose, for the foot scorer."""
-    model = AvatarPoser().to(args.dev).eval()
-    model.load_state_dict(torch.load(args.ckpt, map_location=args.dev)["model"])
+    model = load_net(args.ckpt, args.dev)
     args.out.mkdir(parents=True, exist_ok=True)
     (args.out / "CACHEDIR.TAG").write_text("Signature: 8a477f597d28d172789f06886806bc55\n")
     for f in sorted(args.raw.glob("*.npz")):
@@ -251,7 +284,8 @@ def train(args) -> None:
     opt = torch.optim.Adam(model.parameters(), lr=1e-4)
     sched = torch.optim.lr_scheduler.StepLR(opt, 20000, 0.5)
     gen = torch.Generator(device=dev).manual_seed(args.seed)
-    out = LIT / f"ap_{args.data}{'_wa' if args.wrist_aug else ''}_s{args.seed}.pt"
+    tag = ("_wa" if args.wrist_aug else "") + ("_canon" if args.canon else "")
+    out = LIT / f"ap_{args.data}{tag}_s{args.seed}.pt"
     if args.wrist_aug:
         hands = torch.from_numpy(a["inp"][:, [10, 11, 12, 13, 17, 18, 19, 20]]).to(dev)
         cmu = torch.from_numpy(t["src"][ok] == 0).to(dev)
@@ -268,9 +302,13 @@ def train(args) -> None:
         xb = x[i[:, None] + span]
         if args.wrist_aug:  # CMU's hand rotation is the forearm's and gives the elbow away
             xb = turn_wrists(xb, hands[i[:, None] + long_span], cmu[c], gen)
+        g6, ln = r6[i], lengths[clip[c]]
+        if args.canon:
+            xb, q = canonical(xb)
+            g6 = turn_root(g6, q)
         with torch.autocast("cuda", torch.bfloat16):
             p6 = model(xb)
-        p6, g6, ln = p6.float(), r6[i], lengths[clip[c]]
+        p6 = p6.float()
         zero = p6.new_zeros(256, 1, 3)
         dj = T.fk_torch(p6[:, None], zero, ln) - T.fk_torch(g6[:, None], zero, ln)
         rot = (p6 - g6).abs()
@@ -296,7 +334,12 @@ def predict(model, inp, lengths, dev):
     x = features(torch.from_numpy(inp).to(dev))
     pad = x[:1].expand(W - 1, -1)
     win = torch.cat([pad, x]).unfold(0, W, 1).transpose(1, 2)
+    q = None
+    if model.canon:
+        win, q = canonical(win)
     r = torch.cat([model(w) for w in win.split(2048)]).float()
+    if q is not None:
+        r = turn_root(r, q.transpose(-1, -2))
     head = torch.from_numpy(inp[:, :3]).to(dev) - torch.tensor(HEAD_UP, device=dev).float()
     return r, place(r, head, torch.as_tensor(lengths, device=dev).float()[None])
 
@@ -333,8 +376,7 @@ def score(args) -> None:
     who = [("ap", c) for c in args.ckpt] + [("ours", c) for c in args.ours]
     for kind, ck in who:
         if kind == "ap":
-            model = AvatarPoser().to(dev).eval()
-            model.load_state_dict(torch.load(ck, map_location=dev)["model"])
+            model = load_net(ck, dev)
         else:
             model = T.ModelPredictor.load(T.RUNS / ck / "last.pt", dev=dev)
         rows = []
@@ -384,6 +426,7 @@ def main() -> None:
     b.add_argument("--seed", type=int, default=0)
     b.add_argument("--steps", type=int, default=100000)
     b.add_argument("--wrist-aug", action="store_true")
+    b.add_argument("--canon", action="store_true")
     b = sub.add_parser("export")
     b.add_argument("--ckpt", type=Path, required=True)
     b.add_argument("--raw", type=Path, required=True)

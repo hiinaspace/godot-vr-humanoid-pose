@@ -42,8 +42,7 @@ def group(cid: str, src: int, fit: dict) -> str | None:
 def errors(kind: str, ck: str, dev="cuda") -> dict[str, list]:
     fit = json.loads(FIT.read_text())
     if kind == "ap":
-        net = P.AvatarPoser().to(dev).eval()
-        net.load_state_dict(torch.load(ck, map_location=dev)["model"])
+        net = P.load_net(ck, dev)
     else:
         ours = T.ModelPredictor.load(T.RUNS / ck / "last.pt", dev=dev)
     out = defaultdict(list)
