@@ -694,3 +694,9 @@ What is left for the chest gap: carrying memory instead of re-reading a window c
 * Landing is 1.25 cm better than the mean of the two seeds (asked for 1). On steps shared with `r5_robo`: 4.4 cm better on the tuning half (95 % by clip 2.2 to 7.0), 2.6 on the report half (4.7 better to 0.2 worse).
 * S's feet are 0.12 cm better than `r5_robo` (0.51 better to 0.29 worse): no gain, and 0.5 cm behind the shorter runs. Upper-body error on people in training keeps falling faster than on new people.
 * So more steps on the same data now trade standing for walking. More steps alone are not the way on.
+
+## Round 9, set before any result (2026-12-29): two checks an outside review asked for
+A Fable review found two conclusions above stronger than their evidence. These runs choose no setting.
+* **Our network on the paper's data, trained out** (`lit_ours_paper_long`, `lit_ours_person_long`: 36,000 steps instead of 12,000, where validation was still falling). Replaces the comparison table of Round 7 whatever it shows.
+* **Do more people help?** AvatarPoser on 25 and 50 % of the training people of the person split, two seeds, against the full set (8.59 / 8.57), scored on the same unseen people; and on as many frames as the 25 % run drawn from everyone (`--spread`).
+  More people help if error falls at each doubling by more than the seeds differ. It is people and not footage if `--spread` clearly beats the 25 % run. If 50 to 100 % gains under 0.2 cm, "record more people" is dropped as the next step.

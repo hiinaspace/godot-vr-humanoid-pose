@@ -262,6 +262,21 @@ def load(split, phase):
     return t, a
 
 
+def subset(t, ok, frac, seed, spread):
+    """Clips of a random share of the people; ``spread``: as many frames, from everyone."""
+    rng = np.random.default_rng(100 + seed)
+    who = np.array([i.split("/")[1] for i in t["ids"][ok]])
+    people = np.unique(who)
+    keep = rng.choice(people, max(1, round(frac * len(people))), replace=False)
+    out = ok[np.isin(who, keep)]
+    if spread:
+        frames, order = t["length"][out].sum(), rng.permutation(ok)
+        out = np.sort(order[: 1 + np.searchsorted(np.cumsum(t["length"][order]), frames)])
+    n = len({t["ids"][i].split("/")[1] for i in out})
+    print(f"subset: {n} of {len(people)} people, {len(out)} clips, {t['length'][out].sum()} frames")
+    return out
+
+
 def train(args) -> None:
     dev = "cuda"
     torch.manual_seed(args.seed)
@@ -270,6 +285,8 @@ def train(args) -> None:
     r6 = torch.from_numpy(a["rot6"]).to(dev)
     lengths = torch.from_numpy(t["lengths"]).float().to(dev)
     ok = np.where(t["length"] > W + 1)[0]
+    if args.people < 1:
+        ok = subset(t, ok, args.people, args.seed, args.spread)
     start, n = (torch.from_numpy(t[k][ok].astype(np.int64)).to(dev) for k in ("start", "length"))
     clip = torch.from_numpy(ok).to(dev)
     if (
@@ -285,6 +302,8 @@ def train(args) -> None:
     sched = torch.optim.lr_scheduler.StepLR(opt, 20000, 0.5)
     gen = torch.Generator(device=dev).manual_seed(args.seed)
     tag = ("_wa" if args.wrist_aug else "") + ("_canon" if args.canon else "")
+    if args.people < 1:
+        tag += f"_{'c' if args.spread else 'p'}{round(100 * args.people)}"
     out = LIT / f"ap_{args.data}{tag}_s{args.seed}.pt"
     if args.wrist_aug:
         hands = torch.from_numpy(a["inp"][:, [10, 11, 12, 13, 17, 18, 19, 20]]).to(dev)
@@ -427,6 +446,8 @@ def main() -> None:
     b.add_argument("--steps", type=int, default=100000)
     b.add_argument("--wrist-aug", action="store_true")
     b.add_argument("--canon", action="store_true")
+    b.add_argument("--people", type=float, default=1.0, help="train on this share of the people")
+    b.add_argument("--spread", action="store_true", help="as much footage, but from everyone")
     b = sub.add_parser("export")
     b.add_argument("--ckpt", type=Path, required=True)
     b.add_argument("--raw", type=Path, required=True)
