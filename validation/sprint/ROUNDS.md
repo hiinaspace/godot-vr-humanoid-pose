@@ -889,3 +889,16 @@ Missed: false swings on half 0 by 0.03 a minute, knee pops there by 0.05, width 
 **Departure from the rule, on purpose:** it is still offered to S as `VRHP_FEET=wide`, with the misses told, because his eye decides and the misses are a few events in 15 minutes. It is not the default. `min_go` alone (calm + go) takes calm's small steps from 12.5 to 9.0 a minute in the mirror sessions.
 Mirror test 36/36 with `VRHP_FEET=wide`; not seen in a headset.
 Open: heel lifts stay two to four times a person's in walking (planted leg at full stretch while the other foot swings); the network's hips follow a sideways lean less than S's do (0.66 against 0.80).
+
+## Diagnosis: a lifted back heel is a late foot, not a wrong hip (2026-12-29)
+107 heel lifts of a planted foot, half 0, `wide`, against the person in the same frame (cm, 25 / 50 / 75 %):
+
+| | 25 % | median | 75 % |
+|---|---|---|---|
+| hips too high | -2.0 | 0.6 | 1.8 |
+| hips too far toward the foot | -4.0 | -1.5 | 2.5 |
+| foot too far from the hips, same direction | -2.8 | 6.4 | 27.7 |
+| foot away from the real foot | 9.1 | 19.3 | 33.6 |
+
+The person's ankle rises too in many of these (2.0 cm median, ours 4.5). So a hip shift of a few cm was **not built**: it would hide a late step. Nor does the sideways lean ask for it in general: the hips follow 0.71 of it in people on half 1 and 0.64 on half 0, `wide` 0.65 and 0.71; only S's own takes show a gap (0.80 against 0.72, 7 minutes).
+A shorter reach before stepping was tried in Round 13 and gave more lifts. What is left is knowing the step earlier, which Round 7 could not learn from the present data.
