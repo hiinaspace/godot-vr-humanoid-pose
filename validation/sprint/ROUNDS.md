@@ -606,18 +606,22 @@ All 2,361 train and val clips were labelled from pose sheets by Sonnet (`cmu_fit
 ### AvatarPoser, reproduced
 `published.py` is a port from the paper and its MIT code; no released weights. On its own CMU lists: 4.22 cm (paper, on three AMASS sets: 4.18). People it never saw: 8.59 / 8.57 (two seeds) (paper: 8.37). Differences: the learning rate halves every 20,000 steps (theirs 60,000), CMU only, our 14 joints weighted as
 their 22, no arm IK step. **Testing on new people doubles the error** (with different test clips too), so published numbers around 3 cm say nothing about an unseen player.
-Our network on the same data and lists (12,000 steps, no wrist turns, no skeleton flag, one seed; clip means weighted as their 22 joints):
+Our network on the same data and lists (36,000 steps, no wrist turns, no skeleton flag, one seed; joints weighted as their 22). An earlier version of this table used 12,000 steps, too few (6.67 and 9.12 cm):
 
 | | AvatarPoser | ours |
 |---|---|---|
-| paper lists (same people in training and test) | 4.22 | 6.67 |
-| people neither has seen | 8.59 / 8.57 | 9.12 |
-| same, upper body | 3.52 / 3.46 | 3.73 |
-| same, joint angle error, degrees | 14.2 / 14.0 | 16.4 |
-| same, speed error, cm/s | 42.7 / 42.5 | 32.9 |
+| **people neither has seen**, mean over clips | 8.59 / 8.57 | **8.20** |
+| same, mean over frames (first seed) | 9.63 | 9.31 |
+| same, upper body | 3.52 / 3.46 | 3.10 |
+| same, joint angle error, degrees | 14.2 / 14.0 | 14.1 |
+| same, speed error, cm/s | 42.7 / 42.5 | 30.2 |
+| **paper lists** (same people in training and test), mean over clips | **4.22** | 5.00 |
+| same, mean over frames | 5.00 | 4.60 |
+| same, joint angle error, degrees | 6.9 | 11.2 |
 
-* **Not a fair table yet:** AvatarPoser had converged; ours was still improving when it stopped (validation 12.7 to 11.7 cm over the last 6,000 steps). Both of its leads are partly training length. Round 9 repeats ours three times as long.
-* Checked for a scoring mismatch on 41 paper-list clips: hands agree to 2 cm; our joint angles are about twice as far off at nearly every joint, hips 7.5 cm against 4.2. We weight angles 2 and positions 10, they weight both 1.
+* **On new people ours is ahead; on the paper's lists it depends on the average.** AvatarPoser wins the clip mean, which the paper reports, and the joint angles; ours wins when long clips count by length.
+* Both had levelled off: ours gained 0.08 cm (new people) and 0.10 (paper lists) of validation error over the last 9,000 steps. One seed of ours, and 0.4 cm is not a large lead.
+* Checked for a scoring mismatch on 41 paper-list clips, with the 12,000-step network: hands agree to 2 cm; our joint angles are about twice as far off at nearly every joint, hips 7.5 cm against 4.2. We weight angles 2 and positions 10, they weight both 1.
 
 On our training mix, with a causal One-Euro filter (3 Hz, 0.5) because it shakes 2 to 3 times as much as people do, and our foot controller. cmu_val typical and active clips, n=203; S's tracked takes, n=47 (standing and small shifts):
 
@@ -665,7 +669,7 @@ On our training mix, with a causal One-Euro filter (3 Hz, 0.5) because it shakes
 One seed for `r7_fp0`; the bar was missed on several counts. S's takes have a reference for hips and feet only, 7.6 minutes, no walking. cmu_val has been used to choose between versions many times; the test sets were not touched. Nothing here was seen in a headset.
 
 ### Recommendation
-1. **Keep our streaming network.** On S's takes AvatarPoser steps on the spot 13 to 22 times a minute, ours 1 to 2. It ran through a controller built around our network, so part of that may be the fit.
+1. **Keep our streaming network.** Trained out, it is ahead of AvatarPoser on people neither has seen (8.2 cm against 8.6, one seed). On S's takes AvatarPoser steps on the spot 13 to 22 times a minute, ours 1 to 2. It ran through a controller built around our network, so part of that may be the fit.
 2. **Use `r7_fb0` in place of `r5_robo`** if S agrees in the mirror. Both seeds are better on S's feet; expect 0.4 to 0.9 cm, since `fb0` is the better of two seeds on the takes that scored them. `r8_long` has shown nothing more.
 3. **Drop footstep prediction and the loss weight of the angles.**
 4. **Next real lever: more training data.** See the curve in Round 9.
@@ -703,20 +707,21 @@ A Fable review found two conclusions above stronger than their evidence. These r
 * **Do more people help?** AvatarPoser on 25 and 50 % of the training people of the person split, two seeds, against the full set (8.59 / 8.57), scored on the same unseen people; and on as many frames as the 25 % run drawn from everyone (`--spread`).
   More people help if error falls at each doubling by more than the seeds differ. It is people and not footage if `--spread` clearly beats the 25 % run. If 50 to 100 % gains under 0.2 cm, "record more people" is dropped as the next step.
 
-### Results so far (runs paused at 11:56 for S's VR session)
-**More people help.** Clip mean on the same unseen people, 22-weighted:
+### Results
+**More people help.** Clip mean on the same unseen people, 22-weighted, two seeds (a seed also draws other people):
 
-| training set | people | frames | error, cm |
-|---|---|---|---|
-| 25 % of the people | 22 | 351,000 | 10.40 |
-| as many frames, from everyone | 78 | 351,000 | 9.95 |
-| 50 % of the people | 44 | 905,000 | 9.66 |
-| all (two seeds) | 89 | 1,796,000 | 8.59 / 8.57 |
+| training set | people | frames (seed 0) | error, cm | mean |
+|---|---|---|---|---|
+| 25 % of the people | 22 | 351,000 | 10.40 / 10.00 | 10.20 |
+| as many frames, from everyone | 78 | 351,000 | 9.95 / 9.34 | 9.65 |
+| 50 % of the people | 44 | 905,000 | 9.66 / 9.53 | 9.60 |
+| all | 89 | 1,796,000 | 8.59 / 8.57 | 8.58 |
 
-* The last doubling still gains 1.1 cm; the mark for dropping the idea was 0.2. The curve has not flattened.
-* **People and footage both count.** Same footage from 3.5 times the people: 0.45 cm better. Five times the footage from about the same people: 1.4 cm better.
-* One seed for the reduced sets, and which people are drawn matters; the second seed is still to run. This is AvatarPoser on CMU, not our network on our mix.
-* Still to run: that seed, and our network trained out on both lists.
+* **Passes:** the doublings gain 0.6 and 1.0 cm; two seeds of one size differ by at most 0.4. The mark for dropping the idea was 0.2 for the last doubling. The curve has not flattened.
+* **People or footage: both, not cleanly separated.** The same footage from 3.5 times the people is better in both seeds (0.45 and 0.66 cm), but the seeds of that set differ by 0.6 themselves, so it does not "clearly beat" the 25 % run. Five times the footage from about the same people gains another 1.1 cm.
+* This is AvatarPoser on CMU, not our network on our mix.
+
+**Our network trained out** (`lit_ours_person_long`, `lit_ours_paper_long`): the comparison turns round on new people, 9.12 to 8.20 cm against 8.59 / 8.57. The table in Round 7 is replaced.
 
 ### What the review changed
-Withdrawn: that `r8_long` trades standing for walking, that AvatarPoser mostly remembers known people, and 0.9 cm as the size of the gain. Kept on its evidence: recommendations 1 to 3. The data recommendation was a guess when written; the curve above now supports it.
+Withdrawn: that `r8_long` trades standing for walking, that AvatarPoser mostly remembers known people, and 0.9 cm as the size of the gain. Kept on its evidence: recommendations 1 to 3. The data recommendation was a guess when written; the curve above now supports it. Our network trained out also removed the lead AvatarPoser seemed to have on new people.
