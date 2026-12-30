@@ -106,18 +106,26 @@ def main():
     ap.add_argument("--sessions", default=".cache/mirror-sessions/20261229-*/*/raw_messages.ndjson")
     args = ap.parse_args()
 
+    import torch
+
     from validation.sprint.published import load
+    from validation.sprint.train import sixd2mat
 
     d, a = load("person", "val")
     st, ov = [], []
     for s, n in zip(d["start"], d["length"], strict=True):
-        p, r = (np.asarray(a[k][s : s + n]) for k in ("pos", "rot6"))
-        fwd = [np.cross(r[:, k, :3], r[:, k, 3:]) for k in FEET]
+        p = np.asarray(a["pos"][s : s + n])
+        g = sixd2mat(torch.from_numpy(np.array(a["rot6"][s : s + n])).float()).numpy()
+        for j in range(1, C.NJ):  # rot6 is relative to the parent joint
+            g[:, j] = g[:, C.PARENT[j]] @ g[:, j]
+        yaw = [np.arctan2(g[:, k, 0, 2], g[:, k, 2, 2]) for k in FEET]
+        y = p[:, C.J["head"], 1]
+        up = y > 0.8 * np.percentile(y, 95)
         for k in FEET:
             st += steps(p[:, k])
-        ov.append(overlap([p[:, k] for k in FEET], [np.arctan2(x[:, 0], x[:, 2]) for x in fwd]))
+        ov.append((overlap([p[:, k] for k in FEET], yaw) & up)[up])
     ov = np.concatenate(ov)
-    show("recorded people", st, ov, len(ov) / 3600)
+    show("recorded people", st, ov, sum(d["length"]) / 3600)
     for path in sorted(glob.glob(args.sessions)):
         x = replay(path, args.model)
         t, yaw, up = x[:, 0], np.unwrap(x[:, 7:9], axis=0), x[:, 11] == 0

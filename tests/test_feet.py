@@ -298,3 +298,46 @@ def test_step_faults_tell_a_late_step_a_lean_and_a_hanging_foot():
     stuck = real.copy()
     stuck[200:260, 0, 1] = 0.12
     assert abs(E.step_faults(stuck, head, real, sel, 0.06)["hang"] - 1.0) < 0.05
+
+
+def heading(m):
+    return math.atan2(m[0, 2], m[2, 2])
+
+
+def rot_y(a):
+    c, s = math.cos(a), math.sin(a)
+    return np.array([[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]])
+
+
+def test_a_planted_foot_keeps_its_direction_and_steps_when_the_hips_turn_far():
+    ctl, yaws, modes = F.FootController(), [], []
+    for i in range(360):
+        a = math.radians(min(90.0, i * 0.5))  # turning on the spot, 30 degrees a second
+        feet = [[0.1 * math.cos(a), 0.05, -0.1 * math.sin(a)]]
+        feet.append([-feet[0][0], 0.05, -feet[0][2]])
+        ctl.targets(feet, [0, 0.88, 0], [0, 1.6, 0], (1.0, 1.0), 0.0, 1.6, 0.92, [a, a, a])
+        yaws.append([f.yaw for f in ctl.feet])
+        modes.append([f.mode for f in ctl.feet])
+    y, m = np.array(yaws), np.array(modes)
+    still = (m[1:] == F.PLANTED) & (m[:-1] == F.PLANTED)
+    assert np.abs(np.diff(y, axis=0))[still].max() == 0.0
+    assert np.degrees(y[-1]).min() > 40.0  # but both feet followed the turn
+
+
+def test_turning_a_foot_leaves_the_shin_alone():
+    j = J["left_foot"]
+    m = F.turn_foot(rot_y(0.3), j, 0.9)
+    assert np.allclose(m @ R.REST_DIRS[j], rot_y(0.3) @ R.REST_DIRS[j])
+    assert abs(heading(m) - 0.9) < 0.01
+
+
+def test_a_swinging_foot_clears_the_standing_shoe():
+    ctl = F.FootController()
+    for i in range(300):  # the model walks its left foot onto the right one
+        x = 0.12 - 0.22 * min(1.0, i / 120)
+        feet = [[x, 0.05, 0.3 * min(1.0, i / 120)], [-0.1, 0.05, 0.25]]
+        at = ([0, 0.88, 0.1], [0, 1.6, 0.1], (0.0, 1.0), 0.0, 1.6, 0.92)
+        ctl.targets(feet, *at, [0.0, 0.0, 0.0])
+    a, b = (F.shoe_line(f.p[0], f.p[2], f.yaw) for f in ctl.feet)
+    assert ctl.feet[0].p[2] > 0.1  # it did step
+    assert F.shoe_distance(a, b) > 0.09

@@ -281,7 +281,10 @@ class LearnedRuntime:
         self._pose = fk(self._out[0], self._out[1], lengths, self.rest_dirs, self.parents)
         if self.post:
             pos, g = self._pose
-            self.body.tick(pos.tolist(), self._out[2].tolist(), *self._limbs(g, self._tick_raw))
+            from validation.sprint import feet
+
+            limbs = self._limbs(g, self._tick_raw)
+            self.body.tick(pos.tolist(), self._out[2].tolist(), *limbs, feet.headings(g))
 
     @staticmethod
     def _limbs(g, raw):
@@ -345,6 +348,9 @@ class LearnedRuntime:
         for j, (a, b) in moved.items():
             g[j] = feet.aim(g[j], j, a, b)
             pos[j] = b
+        for ft, (_, name) in zip(self.body.ctl.feet, feet.LEGS, strict=True):
+            if ft.yaw is not None:
+                g[feet.J[name]] = feet.turn_foot(g[feet.J[name]], feet.J[name], ft.yaw)
         for j in moved:
             rot[j] = g[self.parents[j]].T @ g[j]
         return pos, g, rot

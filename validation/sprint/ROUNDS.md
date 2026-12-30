@@ -735,15 +735,15 @@ What still looks wrong to S: the feet "pivot around their heels when you move th
 
 | | S's sessions | recorded people (CMU, 49 min) |
 |---|---|---|
-| planted foot turns, median per plant | 16 to 20 degrees; over 15 in 52 to 61 % of plants | not measured |
+| planted foot turns, median per plant | 16 to 20 degrees; over 15 in 52 to 61 % of plants | 4 degrees; over 15 in 3 % (still feet) |
 | time for a step of 15 to 35 cm | **0.20 s** | **0.32 s** |
 | time for a step of 35 to 70 cm | 0.20 to 0.27 s | 0.35 s |
-| shoes touch, share of the time | 4 to 14 % | 5 % |
+| shoes touch, share of the time | 4 to 14 % | 0.8 % |
 
 `r5_robo` gives about the same on the same input, so this is not the network choice.
 * **Pivoting: cause found.** `FootController` holds only the ankle's position. The foot joint carries the shin's rotation, and the shin follows the hips, so a planted foot turns with the body.
 * **Skittish: likely cause.** Swing time is set by hand (`swing_base` 0.20 s + 0.25 s per metre), about a third too short for ordinary steps. Steps per minute can't be compared: different motion.
-* **Stepping on toes:** nothing in the controller keeps the feet apart. The recorded share is not a clean yardstick: the direction of those feet also comes from the shin, and it includes sitting and floor motion.
+* **Stepping on toes:** nothing in the controller keeps the feet apart. (The recorded share first read 5 %: joint rotations were taken for world rotations. Corrected in Round 10.)
 * **Balance: open.** None of this explains it. The controller steps when the capture point leaves the line between the ankles; the hips themselves are never corrected.
 
 S said yes the same evening (Round 10): plant the foot's direction with its position and turn it only while it swings; swing times from recorded steps; landing points that keep the shoes apart. All in the controller, no training.
@@ -758,3 +758,24 @@ Tuned on half 0 of the cmu_val clips, reported on half 1 (as in Round 7), S's 47
 * A part that fails is left out; the others stand on their own. Then S looks at it: numbers cannot say whether it stops looking skittish.
 * Two tries at the settings at most. The balance complaint is not part of this round.
 
+### Results
+Two of three parts pass and are on by default. Slower steps miss their mark and stay a switch (`VRHP_FEET=calm`; `VRHP_FEET=before` is what S saw).
+
+| | before | **new** | calm | mark |
+|---|---|---|---|---|
+| planted foot turns, degrees (median; S's sessions 16 to 20) | 21.7 | **0** | 0 | 0 |
+| shoes touch, cmu_val report half, % | 2.5 | **0.3** | 0.2 | half |
+| shoes touch, S's four sessions, % | 3.9 / 7.0 / 7.1 / 13.8 | **0 / 0 / 0.3 / 0.4** | 0 / 0.7 / 0.2 / 0.3 | half |
+| time of a 15 to 35 cm step, S's sessions, s | 0.20 | 0.20 | 0.23 to 0.25 | 0.28 to 0.36 |
+| walking steps land, report half, cm | 18.4 | 19.3 | 19.7 | +1 |
+| real steps matched, report / tuning half | 0.830 / 0.808 | 0.836 / 0.807 | 0.809 / 0.774 | -0.03 |
+| S's feet, cm / false swings a minute | 14.57 / 1.72 | 14.56 / 1.58 | 14.50 / 1.45 | +0.5 / +0.5 |
+| knee pops a minute, report half | 0.85 | 0.98 | 1.05 | no more |
+
+* **Knee pops are slightly up** (0.85 to 0.98, a handful of events), so that mark is missed by a little. Kept, because the two faults it removes are the ones S named.
+* **Why slow steps cost something:** a step starts only after the foot has fallen behind, and only one foot swings at a time. Swings as long as a person's then make it late for the next step. Longer still (0.27 / 0.35 s) loses 0.13 of the real steps. Real steps start before the body has left; that needs a step to be foreseen, which Round 7 could not do well enough.
+* Two tries were used on the settings (`feet_ab.py`, half 0); no more.
+* Recorded swing times shorten strongly with body speed (a 0.35 to 0.5 m step: 0.40 s standing, 0.25 at 0.6 to 1 m/s). `CALM` follows that.
+* Mirror test 36/36 without a headset; estimate p50 1.4 to 1.6 ms. Not seen in a headset.
+
+**Balance, first measurement** (`balance.py`, report half, 93 clips, upright): the centre of mass is no further outside the shoes than a person's (95th percentile 18 cm for both). What differs is the capture point in motion (45 cm outside against 37) and how far the weight sits towards one foot (90th percentile 0.65 against 0.42). Our body over the real feet looks like the person (36, 0.49); the real body over our feet looks like ours (45, 0.64). **By this measure the feet are in the wrong place at the wrong time; the hips are not the main fault.** Crude: standard body-part masses, boxes for shoes, and a heel-up foot counts as lifted.

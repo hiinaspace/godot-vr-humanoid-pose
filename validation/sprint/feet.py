@@ -17,7 +17,9 @@ evaluation loops over the same ``step`` the live sidecar calls; there is no seco
 from __future__ import annotations
 
 import math
+import os
 from dataclasses import dataclass, field, replace
+from typing import Any
 
 import numpy as np
 
@@ -79,10 +81,19 @@ class FeetConfig:
     phase_gain: float = 0.5  # m, how much p(contact) counts when choosing the foot that steps
     upright: float = 0.85  # head height / standing: below it ROUND5's step triggers stay
     ankle_rest: float = 0.055  # m, planted ankle height while upright (0 = creep after the model)
+    # Round 10. Needs the model's foot headings; without them the feet have no direction.
+    direction: bool = True  # hold a planted foot's direction and keep the shoes apart
+    swing_ref: float = 1.0  # m/s, above this a swing gets shorter by sqrt(speed / swing_ref)
+    turn_out: float = 50.0  # degrees outward of the hips where a planted foot must step ...
+    turn_in: float = 40.0  # ... and inward (recorded people: 99 % within -36..46)
+    land_out: float = 30.0  # a foot lands at most this far outward ...
+    land_in: float = 10.0  # ... and inward of the hips
+    shoe_gap: float = 0.105  # m between the centre lines of two shoes 8.5 cm wide (0 = off)
+    push_rate: float = 2.0  # m/s, how fast a swinging foot may be moved aside
 
 
 # The controller of Round 5, which S saw in the mirror on 2026-12-24.
-ROUND5 = dict(
+ROUND5: dict[str, Any] = dict(
     xcom_margin=0.0,
     phase_gain=0.0,
     ankle_rest=0.0,
@@ -92,6 +103,13 @@ ROUND5 = dict(
     reach=1.10,
     min_stance=0.10,
 )
+# Swing time until Round 10, which S found skittish.
+QUICK: dict[str, Any] = dict(swing_base=0.20, swing_per_m=0.25, swing_max=0.45, swing_ref=1.0)
+# About the pace of recorded steps. Misses 3 % more real steps in walking, so it is not the default.
+CALM: dict[str, Any] = dict(swing_base=0.28, swing_per_m=0.6, swing_max=0.75, swing_ref=0.3)
+BEFORE: dict[str, Any] = dict(direction=False)  # as S saw it on 2026-12-29
+LIVE: dict[str, dict] = {"": {}, "calm": CALM, "before": BEFORE}  # VRHP_FEET
+SHOE_BACK, SHOE_FRONT = -0.0275, 0.1375  # m along the shoe's centre line from the ankle
 
 
 @dataclass
@@ -104,6 +122,42 @@ class _Foot:
     contact: float = 1.0
     follow: bool = False
     pole: list | None = None
+    yaw: float | None = None  # heading of the shoe, world, radians (0 = +z, left positive)
+    yaw0: float = 0.0  # ... at the start of the swing
+    push: float = 0.0  # m the swinging foot is moved outward to clear the other shoe
+
+
+def wrap(a):
+    return math.remainder(a, 2.0 * math.pi)
+
+
+def _point_line(px, pz, a, b):
+    dx, dz = b[0] - a[0], b[1] - a[1]
+    u = ((px - a[0]) * dx + (pz - a[1]) * dz) / max(dx * dx + dz * dz, 1e-12)
+    u = min(1.0, max(0.0, u))
+    return math.hypot(px - a[0] - u * dx, pz - a[1] - u * dz)
+
+
+def shoe_line(x, z, yaw):
+    s, c = math.sin(yaw), math.cos(yaw)
+    return (x + SHOE_BACK * s, z + SHOE_BACK * c), (x + SHOE_FRONT * s, z + SHOE_FRONT * c)
+
+
+def shoe_distance(a, b):
+    """Between the centre lines of two shoes seen from above; 0 when they cross."""
+
+    def side(p, q, r):
+        return (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+
+    (p, q), (r, t) = a, b
+    if side(p, q, r) * side(p, q, t) < 0 and side(r, t, p) * side(r, t, q) < 0:
+        return 0.0
+    return min(
+        _point_line(*a[0], *b),
+        _point_line(*a[1], *b),
+        _point_line(*b[0], *a),
+        _point_line(*b[1], *a),
+    )
 
 
 def _smooth(u):
@@ -115,8 +169,9 @@ class FootController:
         self.cfg = cfg or FeetConfig()
         # S found standing up and sitting down good as they were, and the new trigger made more
         # false swings there (ROUNDS.md Round 6).
-        old = {k: v for k, v in ROUND5.items() if k != "ankle_rest"}
+        old = {k: v for k, v in ROUND5.items() if k != "ankle_rest"} | QUICK
         self.bent = replace(self.cfg, **old) if self.cfg.xcom_margin else self.cfg
+        self.now = self.cfg
         self.reset()
 
     def reset(self):
@@ -149,9 +204,17 @@ class FootController:
         return LOW if h < c.low_enter or hips_y - floor < c.low_hips * leg else STAND
 
     # --- one frame -----------------------------------------------------------------------
-    def targets(self, feet, hips, head, contact, floor, stand, leg):
-        """feet: two [x,y,z] model feet; returns two displayed feet. Lists of floats."""
+    def targets(self, feet, hips, head, contact, floor, stand, leg, yaws=None):
+        """feet: two [x,y,z] model feet; returns two displayed feet. Lists of floats.
+
+        yaws: headings of the hips and the two model feet; the shown ones end up in feet[k].yaw."""
         c = self.cfg
+        if not c.direction:
+            yaws = None
+        if yaws is not None:
+            for k, ft in enumerate(self.feet):
+                if ft.yaw is None:
+                    ft.yaw = yaws[1 + k]
         dt = c.dt
         if self.prev is None:
             mid = [0.5 * (hips[i] + head[i]) for i in range(3)]
@@ -183,6 +246,7 @@ class FootController:
         gy = floor + self.ankle
         if head[1] - floor < c.upright * stand:
             c = self.bent
+        self.now = c
 
         want = [0.0, 0.0]
         for k in (0, 1):
@@ -206,6 +270,10 @@ class FootController:
                     want[k] = e / lim
                 if d > c.reach * leg and e > 0.03:
                     want[k] = max(want[k], 1.0) + (d / leg - c.reach) * 20.0
+                if yaws is not None:
+                    out = math.degrees(wrap(ft.yaw - yaws[0])) * (1.0 if k == 0 else -1.0)
+                    if out > c.turn_out or -out > c.turn_in:
+                        want[k] = max(want[k], 1.0)
         if self.plan is not None and self.body == STAND and self.plan[0][2] is not None:
             self._planned(want)
         elif c.xcom_margin and self.body == STAND and not any(want):
@@ -235,13 +303,44 @@ class FootController:
                 ft.p[2] = ft.start[2] + w * (g[1] - ft.start[2])
                 base = ft.start[1] + w * (gy - ft.start[1])
                 ft.p[1] = max(base + lift * 4.0 * u * (1.0 - u), gy)
+                if yaws is not None:
+                    goal = self._heading(yaws, k)
+                    ft.yaw = ft.yaw0 + w * wrap(goal - ft.yaw0)
+                    self._keep_clear(ft, k, yaws[0], dt)
                 if u >= 1.0:
                     ft.mode, ft.t = PLANTED, 0.0
             else:
                 self._free(ft, m, dt)
                 ft.p[1] = max(ft.p[1], gy)
+                if yaws is not None:
+                    ft.yaw += dt / (dt + c.free_tau) * wrap(yaws[1 + k] - ft.yaw)
             out.append(list(ft.p))
         return out
+
+    def _heading(self, yaws, k):
+        """Where a landing foot points: like the model's, within a person's range of the hips."""
+        s = 1.0 if k == 0 else -1.0
+        out = math.degrees(wrap(yaws[1 + k] - yaws[0])) * s
+        out = min(self.cfg.land_out, max(-self.cfg.land_in, out))
+        return yaws[0] + s * math.radians(out)
+
+    def _keep_clear(self, ft, k, hips_yaw, dt):
+        """Moves a swinging foot outward just far enough that the shoes do not touch."""
+        c, o = self.cfg, self.feet[1 - k]
+        if not c.shoe_gap or o.yaw is None:
+            return
+        s = 1.0 if k == 0 else -1.0
+        sx, sz = s * math.cos(hips_yaw), -s * math.sin(hips_yaw)
+        other, need = shoe_line(o.p[0], o.p[2], o.yaw), 0.0
+        for _ in range(40):  # 1 cm at a time: the shoes may pass each other, so no shortcut
+            x, z = ft.p[0] + need * sx, ft.p[2] + need * sz
+            if shoe_distance(shoe_line(x, z, ft.yaw), other) >= c.shoe_gap:
+                break
+            need += 0.01
+        step = c.push_rate * dt
+        ft.push += max(-step, min(step, need - ft.push))
+        ft.p[0] += ft.push * sx
+        ft.p[2] += ft.push * sz
 
     def _balance(self, want, feet, com):
         """Ask for a step when the capture point lies outside the line between the planted feet."""
@@ -280,13 +379,16 @@ class FootController:
             want[k] = 1.0 if d > 0.05 and left <= dur else 0.0
 
     def _swing(self, ft, m, speed, k):
-        c = self.cfg
+        c = self.now
         g = self._landing(m, 0.3, k)
         d = math.hypot(g[0] - ft.p[0], g[1] - ft.p[2])
         ft.mode, ft.t, ft.start = SWING, 0.0, list(ft.p)
+        ft.push = 0.0
+        if ft.yaw is not None:
+            ft.yaw0 = ft.yaw
         ft.dur = min(c.swing_max, c.swing_base + c.swing_per_m * d)
-        if speed > 1.0:
-            ft.dur = max(0.18, ft.dur / speed**0.5)
+        if speed > c.swing_ref:
+            ft.dur = max(0.18, ft.dur / (speed / c.swing_ref) ** 0.5)
         ft.dur = max(ft.dur, 1.875 * d / c.swing_vmax)
         if self.plan is not None and self.plan[k][2] is not None and self.plan[k][2] < 5.0:
             ft.dur = max(self.plan[k][2], 0.12)
@@ -409,6 +511,8 @@ class BodyPost:
     """
 
     def __init__(self, lengths, stand_head, floor=0.0, cfg: FeetConfig | None = None):
+        if cfg is None:
+            cfg = FeetConfig(**LIVE[os.environ.get("VRHP_FEET", "")])
         self.ctl = FootController(cfg)
         self.lengths = [float(x) for x in lengths]
         self.leg = min(self.lengths[J[k]] + self.lengths[J[f]] for k, f in LEGS)
@@ -421,11 +525,12 @@ class BodyPost:
         self.elbow: list = [None, None]
         self.slide = [(0.0, 0.0), (0.0, 0.0)]
 
-    def tick(self, pos, contact, fwd, hands=None, valid=(True, True)):
-        """Same arguments and result as ``solve``, plus the two contact outputs."""
+    def tick(self, pos, contact, fwd, hands=None, valid=(True, True), yaws=None):
+        """Same arguments and result as ``solve``, plus the two contact outputs and the headings of
+        the model's hips and feet (``headings``)."""
         feet = [pos[J[f]] for _, f in LEGS]
         self.target = self.ctl.targets(
-            feet, pos[J["hips"]], pos[J["head"]], contact, self.floor, self.stand, self.leg
+            feet, pos[J["hips"]], pos[J["head"]], contact, self.floor, self.stand, self.leg, yaws
         )
         return self._place(pos, fwd, hands, valid, True)
 
@@ -487,6 +592,45 @@ def aim(rot, joint, parent_pos, new_pos):
     return (np.eye(3) + k + k @ k / (1.0 + c)) @ rot
 
 
+def _quat(m):
+    from validation.sprint.runtime import rotmat_to_quat
+
+    return rotmat_to_quat(m)
+
+
+def headings(rots):
+    """World rotations [NJ,3,3] -> headings of the hips and the two feet."""
+    return [math.atan2(rots[j][0, 2], rots[j][2, 2]) for j in (J["hips"], *(J[f] for _, f in LEGS))]
+
+
+def turn_foot(rot, joint, yaw):
+    """Turn a foot about its shin until it points along yaw; the shin itself does not move.
+
+    Fades out as the shin gets close to lying down, where a heading about it means nothing."""
+    a = rot @ R.REST_DIRS[joint]
+    a = a / np.linalg.norm(a)
+    w = _smooth(min(1.0, max(0.0, (abs(a[1]) - 0.35) / 0.3)))
+    if w <= 0.0:
+        return rot
+    z = rot[:, 2]
+    s = float(a @ z)  # the part of z along the shin stays
+    q = z - s * a
+    n = math.sqrt(max(1.0 - s * s, 1e-9))
+    q, r = q / n, np.cross(a, q / n)
+    best, ang = 1e9, 0.0
+    for _ in range(3):  # correct the turn until the heading fits
+        v = s * a + n * (math.cos(ang) * q + math.sin(ang) * r)
+        e = wrap(yaw - math.atan2(v[0], v[2]))
+        if abs(e) >= best:
+            break
+        best = abs(e)
+        ang += e * (1.0 if a[1] > 0 else -1.0)
+    ang *= w
+    c, t = math.cos(ang), math.sin(ang)
+    k = np.array([[0.0, -a[2], a[1]], [a[2], 0.0, -a[0]], [-a[1], a[0], 0.0]])
+    return (np.eye(3) + t * k + (1.0 - c) * k @ k) @ rot
+
+
 def run_clip(
     local,
     root,
@@ -499,8 +643,11 @@ def run_clip(
     valid=None,
     trace=None,
     plan=None,
+    turn=False,
 ):
-    """Offline driver: the live per-frame code in a loop. Returns new local rotations [T,NJ,4]."""
+    """Offline driver: the live per-frame code in a loop. Returns new local rotations [T,NJ,4].
+
+    turn: also turn the foot joints to the shown headings (positions are the same without)."""
     glob = C.global_rotations(local).copy()
     pos = R.fk(local, root, lengths)
     bp = BodyPost(lengths, stand_head, floor, cfg)
@@ -508,11 +655,15 @@ def run_clip(
     fw = C.qrotate(glob[:, J["hips"]], np.array(FWD)).tolist()
     H = hands.tolist() if hands is not None else None
     par, new = {}, {}
+    shown: list = []
+    mats = {j: C.qrotate(glob[:, j], np.array(FWD)) for j in (J["hips"], *(J[f] for _, f in LEGS))}
+    hd = np.stack([np.arctan2(m[:, 0], m[:, 2]) for m in mats.values()], 1).tolist()
     for t in range(len(P)):
         ok = valid[t] if valid is not None else (1, 1)
         if plan is not None:
             bp.ctl.plan = plan[t]
-        res = bp.tick(P[t], ct[t], fw[t], H[t] if H else None, ok)
+        res = bp.tick(P[t], ct[t], fw[t], H[t] if H else None, ok, hd[t])
+        shown.append([f.yaw for f in bp.ctl.feet])
         for j, (a, b) in res.items():
             par.setdefault(j, np.full((len(P), 3), np.nan))[t] = a
             new.setdefault(j, np.full((len(P), 3), np.nan))[t] = b
@@ -524,4 +675,11 @@ def run_clip(
         cur = C.qrotate(glob[ok, j], R.REST_DIRS[j])
         d = d[ok] / np.linalg.norm(d[ok], axis=-1, keepdims=True)
         glob[ok, j] = C.qnorm(C.qmul(R.min_rot(cur, d), glob[ok, j]))
+    if turn and shown and shown[0][0] is not None:
+        for k, (_, f) in enumerate(LEGS):
+            for t in range(len(P)):
+                m = turn_foot(
+                    np.stack([C.qrotate(glob[t, J[f]], e) for e in np.eye(3)], 1), J[f], shown[t][k]
+                )
+                glob[t, J[f]] = _quat(m)
     return C.local_rotations(glob)
