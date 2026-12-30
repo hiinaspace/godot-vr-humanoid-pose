@@ -746,4 +746,15 @@ What still looks wrong to S: the feet "pivot around their heels when you move th
 * **Stepping on toes:** nothing in the controller keeps the feet apart. The recorded share is not a clean yardstick: the direction of those feet also comes from the shin, and it includes sitting and floor motion.
 * **Balance: open.** None of this explains it. The controller steps when the capture point leaves the line between the ankles; the hips themselves are never corrected.
 
-Proposed, not started: plant the foot's direction with its position and turn it only while it swings; swing times from recorded steps; landing points that keep the shoes apart. All in the controller, no training.
+S said yes the same evening (Round 10): plant the foot's direction with its position and turn it only while it swings; swing times from recorded steps; landing points that keep the shoes apart. All in the controller, no training.
+
+## Round 10, set before any result (2026-12-29): the feet S saw
+What S judges it by: standing, turning and walking slowly in the mirror, the feet stay where they stand, do not step on each other, and step at a person's pace.
+Changes, all in `feet.py`: a planted foot keeps its direction and turns only while it swings; swing time from recorded steps (23,804 of them in the CMU training people); a swinging foot goes around the standing one.
+
+Tuned on half 0 of the cmu_val clips, reported on half 1 (as in Round 7), S's 47 tracked takes and the four mirror sessions. Network: `r7_fb0`.
+* **Pass, all of:** a planted foot turns 0 degrees; steps of 15 to 35 cm take 0.28 to 0.36 s and 35 to 70 cm 0.31 to 0.39 (recorded 0.32 / 0.35); shoes touch at most half as long as now, on S's sessions and on cmu_val.
+* **No harm:** walking steps land at most 1 cm worse, real steps matched at most 0.03 fewer, S's feet at most 0.5 cm worse, S's false swings at most 0.5 a minute more, no more knee pops.
+* A part that fails is left out; the others stand on their own. Then S looks at it: numbers cannot say whether it stops looking skittish.
+* Two tries at the settings at most. The balance complaint is not part of this round.
+
