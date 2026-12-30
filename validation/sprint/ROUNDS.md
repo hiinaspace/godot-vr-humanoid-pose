@@ -798,3 +798,17 @@ Half 0, against the Round 10 default (landing 21.9 cm, matched 0.807, feet 19.12
 
 Earlier values are worse. No value passes on half 0, so nothing was chosen, half 1 was not scored, and the late movement in the last 0.1 s was not measured for them. Gliding feet fall by about a third (2.2 to 1.5 a minute) at every value.
 Reading: the late corrections are needed because the landing point is not known when the foot lifts. Settling it early keeps an early mistake.
+
+## Two blind viewings by Astra (Codex, 2026-12-29)
+Three cmu_val clips (19_10, 90_27, 56_05), four unlabelled panels each, seen as timestamped frames.
+* **First, before / new / calm / person:** it picked the person in all three (91, 80, 97 % sure). New ranked 2nd, 3rd, 3rd.
+* **Second, body and feet swapped:** it picked the person in one of three (76, 48, 68 % sure). Ranks, most human first:
+
+| clip | 1 | 2 | 3 | 4 |
+|---|---|---|---|---|
+| 19_10 | person | our body, real feet | new | real body, our feet |
+| 90_27 | real body, our feet | new | our body, real feet | person |
+| 56_05 | new | person | real body, our feet | our body, real feet |
+
+**No verdict on hips against feet.** The order differs in every clip, and new went from 3rd to above the person on 56_05 between the viewings. One viewing by Astra does not separate close variants. The swapped panels also have knees from a fresh leg solve; it often named their knees as the giveaway, so they are not a clean test of balance. The balance measurement in Round 10 stands alone, and is crude.
+Scripts (not in git): `.cache/feet/r10_scripts/` on sayu: clip export, renderer, swap, landing drift, and the frame tool `eye-mcp.mjs` for Codex.
