@@ -2,7 +2,7 @@
 # Stand in front of a mirror in the headset: starts the pose model and the mirror scene, and stops both
 # together. Connect the headset first (sayu: wivrn.service running and the headset connected).
 # Ctrl+C or closing the window ends it. usage: tools/mirror.sh
-# VRHP_FEET=calm slower steps, VRHP_FEET=before the feet of 2026-12-29.
+# VRHP_FEET=wide stands wider, =quick faster steps, =before the feet S saw on 2026-12-29.
 set -euo pipefail
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$repo"
@@ -21,7 +21,7 @@ export UV_PROJECT_ENVIRONMENT=${UV_PROJECT_ENVIRONMENT:-$HOME/.cache/venvs/$(bas
 [[ -d $UV_PROJECT_ENVIRONMENT ]] || export UV_PROJECT_ENVIRONMENT=$HOME/.cache/venvs/godot-vr-humanoid-pose-feet
 out=$repo/.cache/mirror-sessions/$(date +%Y%m%d-%H%M%S)
 mkdir -p "$out"
-echo "model=$model feet=${VRHP_FEET:-new}" >"$out/run.txt"
+echo "model=$model feet=${VRHP_FEET:-calm}" >"$out/run.txt"
 port=$((20000 + RANDOM % 20000))
 CUDA_VISIBLE_DEVICES='' uv run --no-sync python -m validation.scripts.run_live_capture_recorder \
     --estimator learned --port "$port" --output-dir "$out" >"$out/model.log" 2>&1 &

@@ -812,3 +812,80 @@ Three cmu_val clips (19_10, 90_27, 56_05), four unlabelled panels each, seen as 
 
 **No verdict on hips against feet.** The order differs in every clip, and new went from 3rd to above the person on 56_05 between the viewings. One viewing by Astra does not separate close variants. The swapped panels also have knees from a fresh leg solve; it often named their knees as the giveaway, so they are not a clean test of balance. The balance measurement in Round 10 stands alone, and is crude.
 Scripts (not in git): `.cache/feet/r10_scripts/` on sayu: clip export, renderer, swap, landing drift, and the frame tool `eye-mcp.mjs` for Codex.
+
+## Round 12, set before any result (2026-12-29): stand as wide as a person
+S in the mirror, new and calm feet: calm looks "a bit better", so it becomes the default. Both are still "unnatural in human obvious ways": the avatar leans for longer where S lunges or shifts the hips; small corrections on heels and toes; feet too close together.
+`human.py` measures these in upright frames, each person counting the same:
+
+| | width standing, cm | sideways lean the hips follow | heel lifts a minute | steps under 12 cm a minute |
+|---|---|---|---|---|
+| S, trackers (7 min) | 28 | 0.80 | 4.2 | 12.4 |
+| S, calm | 20 | 0.73 | 2.9 | 11.6 |
+| 9 people, cmu_val | 27 | 0.62 | 3.3 | 12.3 |
+| the same, calm | 20 | 0.73 | 9.5 | 5.7 |
+
+The network itself stands at 24 to 26 cm. The controller loses 5 cm: a foot lands while walking, where feet are close, and then stays because it is within the error a planted foot may have.
+Change: while slow, a foot lands at least a standing width from the other; and a body that has come to rest with its feet much closer takes one step out. Values chosen on half 0 in one batch, reported on half 1 and on S's takes, which are not used to choose.
+* **Pass:** standing width within 3 cm of the person's on both. No harm against calm: S's feet +0.5 cm, matched -0.03, false swings +0.5 a minute, knee pops +0.15, time spent leaning no longer.
+* Heel lifts are traced first; a change for them gets its own mark.
+
+### Results on half 0
+| | width, cm | time leaning, % | feet, cm | matched | false swings | knee pops |
+|---|---|---|---|---|---|---|
+| people | 27.0 | 20.8 | | | | |
+| calm | 20.1 | 22.3 | 19.25 | 0.777 | 2.77 | 0.92 |
+| stance 0.15 / with settle 0.6 | 22.5 / 22.5 | 25.1 / 24.9 | 19.49 / 19.44 | 0.781 / 0.781 | 3.10 / 3.10 | 1.25 / 1.25 |
+| stance 0.17 / with settle 0.6 | 23.8 / 25.4 | 25.3 / 25.3 | 19.55 / 19.35 | 0.775 / 0.778 | 3.23 / 3.23 | 1.12 / 1.12 |
+| **stance 0.17, settle 0.8** | **27.4** | 25.9 | 18.62 | 0.779 | 3.10 | 1.06 |
+
+The width is solved, the time spent leaning gets longer: **misses that mark, so Round 12 alone does not ship.** Heel lifts: 294 traced, 85 % on a planted foot at the end of its reach (leg 98 % straight, median), 65 % of those while the other foot swings. The body hangs behind its own step, which is also what leaning is.
+
+## Round 13, set before any result: step before hanging
+On top of stance 0.17 / settle 0.8. One batch on half 0: the wide landing only when nearly stopped (`stance_fast` 0.5); a step sooner when the capture point leaves the feet (`xcom_margin` 0.03), also for shorter steps (`min_step` 0.12); a shorter reach (`reach` 1.0). Alone and together.
+* **Pass, against calm:** width within 3 cm of the person's, time leaning no longer than calm's, heel lifts not up, and Round 12's no-harm limits. The passing setting with the least leaning is reported on half 1 and on S's takes, where the same must hold.
+* No second batch. If none passes, the wider stance is offered to S as a switch.
+
+### Results: passes on people, misses on S; then fails in the mirror replays
+`wide` = calm + stance 0.17, settle 0.8, stance_fast 0.5, min_step 0.12: the only setting of the batch to pass on half 0 (width 27.7, leaning 20.5 %, heel lifts 6.8).
+
+| | width, cm | leaning, % | heel lifts/min | feet, cm | matched | false swings | small steps/min |
+|---|---|---|---|---|---|---|---|
+| half 1: person | 30.4 | 20.7 | 4.7 | | | | 14.5 |
+| half 1: calm / wide | 19.8 / 27.6 | 22.3 / 21.1 | 11.8 / 11.0 | 20.43 / 19.24 | 0.815 / 0.806 | 3.14 / 3.07 | 5.5 / 13.9 |
+| S, trackers | 28.1 | 10.2 | 4.2 | | | | 12.4 |
+| S: calm / wide | 20.2 / 25.7 | 9.1 / 7.4 | 2.9 / 3.1 | 14.76 / 14.06 | - | 1.32 / 0.79 | 11.6 / 19.0 |
+| mirror sessions: calm / wide | 19.1 / 27.5 | 23.9 / 26.7 | 23.8 / 26.4 | | | | 12.5 / 31.2 |
+
+Heel lifts on S's takes are up by 0.3 a minute, so it misses there. The mirror sessions were not part of the marks and show the real problem: small steps 12 to 31 a minute, which is the fidgeting S named. Not shown to S in this form.
+
+## Round 14, set before any result: one step out, not many
+The step out at rest must be worth it (`settle_min`: the foot has at least this far to go) and wait longer (`settle_time`). One batch on half 0 and the mirror sessions: settle_min 0.08 with settle_time 0.35 and 0.8, each with min_step 0.12 and 0.20.
+* **Pass, against calm:** mirror sessions: small steps at most 16 a minute, leaning no longer (+1 point), width at least 24 cm. Half 0, then half 1 and S's takes: width within 3 cm of the person's, S's feet and everyone's feet no worse, false swings +0.5, matched -0.03, knee pops +0.15.
+* No second batch. A pass becomes `VRHP_FEET=wide` for S to judge; calm stays the default until then.
+
+### Results: fail, all four
+Mirror sessions, small steps a minute (max 16): 31.8, 30.5, 27.1, 26.9; leaning 25.9 to 31.2 % (max 24.9). So the step out at rest is not what makes them.
+Traced (`why2`): of 278 wide swings under 12 cm, 89 % start with the foot already within 8 cm of the spot it goes to; for calm 78 % of 94. The error of a planted foot is measured from the network's foot, not from the widened spot it was put on, so it is lifted again and set down in place.
+
+## Round 15, set before any result: do not lift a foot that has nowhere to go
+A repair of that fault, one setting, nothing to choose: the error is measured from the widened spot, and a step that would move the foot less than 8 cm (`min_go`) does not start unless the leg is out of reach or the foot must turn. `wide` = Round 13's setting plus this; `calm+go` = calm plus the second half only, to see it alone.
+* **Pass:** the same marks as Round 14. Fail: no wider stance tonight.
+
+### Results: the fault is repaired, three marks missed narrowly
+| | calm | wide | person | mark |
+|---|---|---|---|---|
+| mirror sessions: small steps/min | 12.5 | 16.0 | | 16 |
+| mirror sessions: leaning, % / width, cm | 23.9 / 19.1 | 22.9 / 27.5 | | 24.9 / 24 |
+| half 0: width / leaning | 20.1 / 22.3 | 27.7 / 19.7 | 27.0 / 20.8 | 3 cm |
+| half 0: feet, cm / matched | 19.25 / 0.777 | 18.39 / 0.777 | | no worse / -0.03 |
+| half 0: false swings / knee pops per min | 2.77 / 0.92 | **3.30 / 1.12** | | +0.5 / +0.15 |
+| half 1: width / leaning | 19.8 / 22.3 | **27.2** / 20.7 | 30.4 / 20.7 | 3 cm |
+| half 1: feet / matched | 20.43 / 0.815 | 19.12 / 0.814 | | |
+| half 1: false swings / knee pops | 3.14 / 1.18 | 3.14 / 1.05 | | |
+| S: width / leaning | 20.2 / 9.1 | 25.9 / 6.8 | 28.1 / 10.2 | 3 cm |
+| S: feet / false swings / small steps | 14.76 / 1.32 / 11.6 | 13.86 / 0.66 / 15.1 | - / - / 12.4 | |
+
+Missed: false swings on half 0 by 0.03 a minute, knee pops there by 0.05, width on half 1 by 0.2 cm. By the rule above that is a fail.
+**Departure from the rule, on purpose:** it is still offered to S as `VRHP_FEET=wide`, with the misses told, because his eye decides and the misses are a few events in 15 minutes. It is not the default. `min_go` alone (calm + go) takes calm's small steps from 12.5 to 9.0 a minute in the mirror sessions.
+Mirror test 36/36 with `VRHP_FEET=wide`; not seen in a headset.
+Open: heel lifts stay two to four times a person's in walking (planted leg at full stretch while the other foot swings); the network's hips follow a sideways lean less than S's do (0.66 against 0.80).

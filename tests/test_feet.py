@@ -341,3 +341,22 @@ def test_a_swinging_foot_clears_the_standing_shoe():
     a, b = (F.shoe_line(f.p[0], f.p[2], f.yaw) for f in ctl.feet)
     assert ctl.feet[0].p[2] > 0.1  # it did step
     assert F.shoe_distance(a, b) > 0.09
+
+
+def test_a_body_that_stops_with_its_feet_together_steps_out_once():
+    def stand(cfg):
+        ctl, modes = F.FootController(F.FeetConfig(**cfg)), []
+        for i in range(240):  # the feet start 12 cm apart, the model then wants 24
+            w = 0.06 if i < 5 else 0.12
+            feet = [[w, 0.05, 0.0], [-w, 0.05, 0.0]]
+            ctl.targets(
+                feet, [0, 0.88, 0], [0, 1.6, 0], (1.0, 1.0), 0.0, 1.6, 0.92, [0.0, 0.0, 0.0]
+            )
+            modes.append([f.mode == F.SWING for f in ctl.feet])
+        starts = np.diff(np.array(modes).astype(int), axis=0).clip(0).sum()
+        return ctl.feet[0].p[0] - ctl.feet[1].p[0], starts
+
+    assert stand(F.CALM)[0] < 0.13
+    gap, steps = stand(F.WIDE)
+    assert gap > 0.8 * 0.17 * 1.6
+    assert steps <= 2

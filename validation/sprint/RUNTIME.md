@@ -257,3 +257,13 @@ state dict (contact head: +2 logits -> a sigmoid `contact` output). Checked:
 Not covered: Round 3's inference-time post-processes in `ModelPredictor` (`postfix`, `footlock`, One-Euro `smooth`,
 `honest_fk`) are numpy steps outside the network and are **not** in this runtime; after Round 3 lands, port the ones
 that make the final recipe (they are causal per-frame / scan filters, so they fit `LearnedEstimator.estimate`).
+
+## Feet settings (VRHP_FEET, read when the pose model starts)
+| value | feet |
+|---|---|
+| empty | calm: slower steps, the default since S preferred it on 2026-12-29 |
+| `wide` | calm, and stands as wide as a person (ROUNDS.md Rounds 12 to 15) |
+| `quick` | the faster steps of Round 10 |
+| `before` | the feet before Round 10 |
+
+Measure them with `validation.sprint.human` (stance, leaning, small steps), `feet_ab` and `mirror_replay`.

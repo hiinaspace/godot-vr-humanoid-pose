@@ -90,6 +90,15 @@ class FeetConfig:
     land_in: float = 10.0  # ... and inward of the hips
     shoe_gap: float = 0.105  # m between the centre lines of two shoes 8.5 cm wide (0 = off)
     commit: float = 1.0  # part of the swing after which its landing point stays (1 = never)
+    # Round 12: stand as wide as a person. Fractions of the standing head height.
+    stance: float = 0.0  # a foot that lands while slow keeps this far from the other, sideways
+    settle: float = 0.0  # standing still closer than this part of ``stance``: one step out
+    settle_time: float = 0.35  # s of rest before that step
+    settle_min: float = 0.04  # m, and only if the foot has this far to go
+    stance_slow: float = 0.30  # m/s, up to here the full width ...
+    stance_fast: float = 0.80  # ... and from here none
+    stance_off: float = 0.12  # m, never this much further out than the model's foot
+    min_go: float = 0.0  # m, no step shorter than this unless the leg or the turn needs it
     push_rate: float = 2.0  # m/s, how fast a swinging foot may be moved aside
 
 
@@ -106,10 +115,14 @@ ROUND5: dict[str, Any] = dict(
 )
 # Swing time until Round 10, which S found skittish.
 QUICK: dict[str, Any] = dict(swing_base=0.20, swing_per_m=0.25, swing_max=0.45, swing_ref=1.0)
-# About the pace of recorded steps. Misses 3 % more real steps in walking, so it is not the default.
+# About the pace of recorded steps. Misses 3 % more real steps in walking, but S prefers it.
 CALM: dict[str, Any] = dict(swing_base=0.28, swing_per_m=0.6, swing_max=0.75, swing_ref=0.3)
+# Round 13: stands as wide as a person and takes shorter steps for balance.
+WIDE: dict[str, Any] = CALM | dict(
+    stance=0.17, settle=0.8, stance_fast=0.5, min_step=0.12, min_go=0.08
+)
 BEFORE: dict[str, Any] = dict(direction=False)  # as S saw it on 2026-12-29
-LIVE: dict[str, dict] = {"": {}, "calm": CALM, "before": BEFORE}  # VRHP_FEET
+LIVE: dict[str, dict] = {"": CALM, "wide": WIDE, "quick": {}, "before": BEFORE}  # VRHP_FEET
 SHOE_BACK, SHOE_FRONT = -0.0275, 0.1375  # m along the shoe's centre line from the ankle
 
 
@@ -185,6 +198,7 @@ class FootController:
         self.head_v = 0.0
         self.air_t = 0.0
         self.ankle = 0.0
+        self.apart, self.left, self.rest_t = 0.0, (1.0, 0.0), 0.0
 
     # --- body mode -----------------------------------------------------------------------
     def _body_mode(self, head_y, hips_y, floor, stand, leg):
@@ -249,6 +263,12 @@ class FootController:
         if head[1] - floor < c.upright * stand:
             c = self.bent
         self.now = c
+        self.apart = 0.0  # m the feet should be apart now
+        if yaws is not None and c.stance and head[1] - floor >= c.upright * stand:
+            fast = (speed - c.stance_slow) / (c.stance_fast - c.stance_slow)
+            self.apart = c.stance * stand * (1.0 - min(1.0, max(0.0, fast)))
+            self.left = (math.cos(yaws[0]), -math.sin(yaws[0]))
+        self.rest_t = self.rest_t + dt if speed < 0.5 * c.stance_slow else 0.0
 
         want = [0.0, 0.0]
         for k in (0, 1):
@@ -264,13 +284,18 @@ class FootController:
                 else:
                     ft.mode, ft.t = PLANTED, 0.0
             if ft.mode == PLANTED:
-                e = math.hypot(m[0] - ft.p[0], m[2] - ft.p[2])
+                at = self._apart(m[0], m[2], m, k) if self.apart else (m[0], m[2])
+                e = math.hypot(at[0] - ft.p[0], at[1] - ft.p[2])
                 s = min(1.0, speed / c.err_fast_speed)
                 lim = c.err_slow + s * (c.err_fast - c.err_slow)
                 d = math.dist(hips, ft.p)
                 if e > lim or (ft.contact < c.contact_off and e > c.err_lift):
                     want[k] = e / lim
-                if d > c.reach * leg and e > 0.03:
+                if want[k] and c.min_go:
+                    g = self._landing(m, 0.3, k)
+                    if math.hypot(g[0] - ft.p[0], g[1] - ft.p[2]) < c.min_go:
+                        want[k] = 0.0
+                if d > c.reach * leg and e > max(0.03, c.min_go):
                     want[k] = max(want[k], 1.0) + (d / leg - c.reach) * 20.0
                 if yaws is not None:
                     out = math.degrees(wrap(ft.yaw - yaws[0])) * (1.0 if k == 0 else -1.0)
@@ -280,6 +305,8 @@ class FootController:
             self._planned(want)
         elif c.xcom_margin and self.body == STAND and not any(want):
             self._balance(want, feet, com)
+        if self.body == STAND and not any(want):
+            self._settle(want, feet)
         for k in sorted((0, 1), key=lambda i: -want[i]):
             if want[k] <= 0:
                 continue
@@ -369,6 +396,33 @@ class FootController:
         if gain[k] > c.min_step:
             want[k] = out / c.xcom_margin
 
+    def _settle(self, want, feet):
+        """At rest with the feet too close: ask the foot that has further to go for a step out."""
+        c, (a, b) = self.cfg, self.feet
+        if not (c.settle and self.apart) or self.rest_t < c.settle_time:
+            return
+        if min(a.t, b.t) < c.settle_time or a.mode != PLANTED or b.mode != PLANTED:
+            return
+        gap = (a.p[0] - b.p[0]) * self.left[0] + (a.p[2] - b.p[2]) * self.left[1]
+        if gap >= c.settle * self.apart:
+            return
+        far = []
+        for k, ft in enumerate(self.feet):
+            g = self._landing(feet[k], 0.3, k)
+            far.append(math.hypot(g[0] - ft.p[0], g[1] - ft.p[2]))
+        k = 0 if far[0] >= far[1] else 1
+        if far[k] > c.settle_min:
+            want[k] = 0.5
+
+    def _apart(self, x, z, m, k):
+        """Moves a landing point outward until it is ``apart`` from the other foot."""
+        o, s = self.feet[1 - k], 1.0 if k == 0 else -1.0
+        sx, sz = s * self.left[0], s * self.left[1]
+        need = self.apart - ((x - o.p[0]) * sx + (z - o.p[2]) * sz)
+        room = self.cfg.stance_off - ((x - m[0]) * sx + (z - m[2]) * sz)
+        need = min(need, room)
+        return (x + need * sx, z + need * sz) if need > 0 else (x, z)
+
     def _planned(self, want):
         """Steps from ``plan``: per foot (x, z, seconds until it lands). The plan alone lifts feet.
 
@@ -403,7 +457,8 @@ class FootController:
         if self.plan is not None and self.plan[k][0] is not None:
             return self.plan[k][:2]
         t = c.lead * (left + 0.5 * c.stance_time)
-        return (m[0] + t * self.vel[0], m[2] + t * self.vel[2])
+        x, z = m[0] + t * self.vel[0], m[2] + t * self.vel[2]
+        return self._apart(x, z, m, k) if self.apart else (x, z)
 
     def _free(self, ft, m, dt):
         c = self.cfg
