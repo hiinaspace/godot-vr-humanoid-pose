@@ -4,7 +4,9 @@
 
 Sections 1-4 and 6-8 below describe the *window* export of October. The checkpoint that won the blind
 A/B (`r3_stream_full`) is a streaming model. Since 2026-12-24 the runtime runs its floor-motion finetune `r5_robo`,
-which S preferred in a blind look at getting up and floor sitting. Default model path: `.cache/runtime/live.onnx`
+which S preferred in a blind look at getting up and floor sitting. **Since 2026-12-29 it is `r7_fb0`**, the same network trained
+10,000 steps longer (S in the mirror: no clear difference, use it on the numbers); the previous one is kept as
+`.cache/runtime/r5_robo.onnx`. Default model path: `.cache/runtime/live.onnx`
 (not in git; export it with the first command below). `r3_stream_full` stays available as the fallback.
 
 * `export_onnx.py` detects a streaming checkpoint and writes a one-tick graph with explicit LSTM state

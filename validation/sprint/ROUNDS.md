@@ -725,3 +725,25 @@ A Fable review found two conclusions above stronger than their evidence. These r
 
 ### What the review changed
 Withdrawn: that `r8_long` trades standing for walking, that AvatarPoser mostly remembers known people, and 0.9 cm as the size of the gain. Kept on its evidence: recommendations 1 to 3. The data recommendation was a guess when written; the curve above now supports it. Our network trained out also removed the lead AvatarPoser seemed to have on new people.
+
+## S in the mirror, 2026-12-29: the longer-trained network is the default
+S compared `r5_robo` and `r7_fb0` in the headset: "maybe slightly better but I dunno if I could actually tell in a blind test", so it goes by the numbers. `live.onnx` is now `r7_fb0` (parity 2e-6 m, mirror test 36/36 without a headset); the old one is `.cache/runtime/r5_robo.onnx`.
+
+What still looks wrong to S: the feet "pivot around their heels when you move the head around", "clip into eachother/step on eachother's toes pretty often", and have "a bit of 'skittishness'" compared with walking slowly; the balance would look uncanny to someone not used to 3-point tracking.
+
+`python -m validation.sprint.mirror_replay` replays the four sessions (3.2 minutes) through the default network:
+
+| | S's sessions | recorded people (CMU, 49 min) |
+|---|---|---|
+| planted foot turns, median per plant | 16 to 20 degrees; over 15 in 52 to 61 % of plants | not measured |
+| time for a step of 15 to 35 cm | **0.20 s** | **0.32 s** |
+| time for a step of 35 to 70 cm | 0.20 to 0.27 s | 0.35 s |
+| shoes touch, share of the time | 4 to 14 % | 5 % |
+
+`r5_robo` gives about the same on the same input, so this is not the network choice.
+* **Pivoting: cause found.** `FootController` holds only the ankle's position. The foot joint carries the shin's rotation, and the shin follows the hips, so a planted foot turns with the body.
+* **Skittish: likely cause.** Swing time is set by hand (`swing_base` 0.20 s + 0.25 s per metre), about a third too short for ordinary steps. Steps per minute can't be compared: different motion.
+* **Stepping on toes:** nothing in the controller keeps the feet apart. The recorded share is not a clean yardstick: the direction of those feet also comes from the shin, and it includes sitting and floor motion.
+* **Balance: open.** None of this explains it. The controller steps when the capture point leaves the line between the ankles; the hips themselves are never corrected.
+
+Proposed, not started: plant the foot's direction with its position and turn it only while it swings; swing times from recorded steps; landing points that keep the shoes apart. All in the controller, no training.
