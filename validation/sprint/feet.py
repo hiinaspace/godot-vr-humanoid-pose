@@ -89,6 +89,7 @@ class FeetConfig:
     land_out: float = 30.0  # a foot lands at most this far outward ...
     land_in: float = 10.0  # ... and inward of the hips
     shoe_gap: float = 0.105  # m between the centre lines of two shoes 8.5 cm wide (0 = off)
+    commit: float = 1.0  # part of the swing after which its landing point stays (1 = never)
     push_rate: float = 2.0  # m/s, how fast a swinging foot may be moved aside
 
 
@@ -124,6 +125,7 @@ class _Foot:
     pole: list | None = None
     yaw: float | None = None  # heading of the shoe, world, radians (0 = +z, left positive)
     yaw0: float = 0.0  # ... at the start of the swing
+    goal: tuple | list | None = None  # (x, z) where the swing lands
     push: float = 0.0  # m the swinging foot is moved outward to clear the other shoe
 
 
@@ -295,7 +297,9 @@ class FootController:
                 ft.p[1] += (gy - ft.p[1]) * dt / (dt + c.settle_tau)
             elif ft.mode == SWING:
                 u = min(1.0, ft.t / ft.dur)
-                g = self._landing(m, ft.dur - min(ft.t, ft.dur), k)
+                if ft.goal is None or u <= self.cfg.commit:
+                    ft.goal = self._landing(m, ft.dur - min(ft.t, ft.dur), k)
+                g = ft.goal
                 w = _smooth(u)
                 d = math.hypot(g[0] - ft.start[0], g[1] - ft.start[2])
                 lift = min(c.lift_max, c.lift_base + c.lift_per_m * d)
@@ -384,6 +388,7 @@ class FootController:
         d = math.hypot(g[0] - ft.p[0], g[1] - ft.p[2])
         ft.mode, ft.t, ft.start = SWING, 0.0, list(ft.p)
         ft.push = 0.0
+        ft.goal = None
         if ft.yaw is not None:
             ft.yaw0 = ft.yaw
         ft.dur = min(c.swing_max, c.swing_base + c.swing_per_m * d)

@@ -779,3 +779,22 @@ Two of three parts pass and are on by default. Slower steps miss their mark and 
 * Mirror test 36/36 without a headset; estimate p50 1.4 to 1.6 ms. Not seen in a headset.
 
 **Balance, first measurement** (`balance.py`, report half, 93 clips, upright): the centre of mass is no further outside the shoes than a person's (95th percentile 18 cm for both). What differs is the capture point in motion (45 cm outside against 37) and how far the weight sits towards one foot (90th percentile 0.65 against 0.42). Our body over the real feet looks like the person (36, 0.49); the real body over our feet looks like ours (45, 0.64). **By this measure the feet are in the wrong place at the wrong time; the hips are not the main fault.** Crude: standard body-part masses, boxes for shoes, and a heel-up foot counts as lifted.
+
+## Round 11, set before any result (2026-12-29): a step settles on its landing point
+Astra (Codex) watched the Round 10 clips and read the code. It noticed that a swing's landing point is recomputed every frame to the end. Measured on the report half (1,301 swings, `r7_fb0`, new feet): it moves 17 cm during a swing (median; the steps are 33 cm long), 6.1 cm of that in the last 0.1 s. A person's foot does not change its mind that late.
+Change: `commit`, the part of the swing after which the landing point stays. One batch of values on half 0, with quick and calm swings; one choice, reported on half 1.
+* **Pass:** the landing point moves at most 2 cm in the last 0.1 s (median), and none of Round 10's no-harm limits is broken against the Round 10 default: landing +1 cm, matched -0.03, S's feet +0.5 cm, S's false swings +0.5 a minute, knee pops no more than +0.15.
+* Fail: it stays off. No second batch.
+
+### Results: fail, stays off (`commit=1`)
+Half 0, against the Round 10 default (landing 21.9 cm, matched 0.807, feet 19.12 cm):
+
+| landing point stays after | landing, cm (max 22.9) | matched (min 0.777) | feet, cm | S's feet, cm |
+|---|---|---|---|---|
+| 0.75, quick | 23.6 | 0.793 | 19.63 | 14.71 |
+| 0.6, quick | 25.2 | 0.797 | 19.84 | 14.78 |
+| 0.75, calm | 22.3 | 0.761 | 20.11 | 14.68 |
+| 0.6, calm | 24.0 | 0.770 | 20.47 | 14.81 |
+
+Earlier values are worse. No value passes on half 0, so nothing was chosen, half 1 was not scored, and the late movement in the last 0.1 s was not measured for them. Gliding feet fall by about a third (2.2 to 1.5 a minute) at every value.
+Reading: the late corrections are needed because the landing point is not known when the foot lifts. Settling it early keeps an early mistake.
